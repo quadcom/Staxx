@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-02",
+  "version": "2026-11-23",
   "entries": [
     {
       "id": "number-key",
@@ -109,6 +109,114 @@
       "means": "In the {service} service, the setting {key} has to be a list of values, but the file gives it a single value instead. Compose cannot read one value where it expects a list.",
       "fix": "Write {key} as a list. Put each value on its own line under {key}, starting with a dash and a space, such as - \"8080:80\" for a port. Then run the check again.",
       "docs": "https://docs.docker.com/reference/compose-file/services/"
+    },
+    {
+      "id": "unknown-top-key",
+      "match": "additional properties '(?<key>[^']+)' not allowed",
+      "sample": "validating /tmp/staxx-explain/compose.yaml:  additional properties 'foo' not allowed",
+      "title": "A top-level name Compose does not know",
+      "means": "The file has a line called {key} that starts at the left edge, with no spaces in front. Only a few names can sit there, such as services, volumes and networks, and {key} is not one of them. This usually means the line lost its spaces, so it slid out from under the setting it belongs to.",
+      "fix": "Find the line that starts with {key}. If it belongs to a service, put back the spaces so it lines up with that service's other settings. If it is a typing slip, correct the spelling. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "missing-variable",
+      "match": "required variable (?<name>[^\\s:]+) is missing a value",
+      "sample": "error while interpolating services.web.environment.POSTGRES_PASSWORD: required variable DB_PASSWORD is missing a value",
+      "title": "A required variable has no value",
+      "means": "The file uses a variable called {name} and marks it as required, so Compose will not go on without it. Nothing gives {name} a value yet. Variables like this are usually set in the stack's .env file.",
+      "fix": "Open the stack's .env file, or make one with the New file button in the editor. Add a line that reads {name}= followed by the value you want, with no spaces around the equals sign. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/interpolation/"
+    },
+    {
+      "id": "not-a-string",
+      "match": "services\\.(?<service>[^.\\s]+)\\.(?<key>[^.\\s]+) must be a string",
+      "sample": "validating /tmp/staxx-explain/compose.yaml: services.web.image must be a string",
+      "title": "A setting that needs a single value",
+      "means": "In the {service} service, the setting {key} has to be one plain value written on the same line. The file gives it a list or a group of settings instead, often because the value was put on the next line with a dash in front.",
+      "fix": "Write the value on the same line as {key}, after the colon and a space, such as {key}: something. Remove any lines under {key} that start with a dash. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/"
+    },
+    {
+      "id": "not-a-mapping",
+      "match": "(?<where>[^\\s:]+) must be a mapping",
+      "sample": "validating /tmp/staxx-explain/compose.yaml: configs.config must be a mapping",
+      "title": "A setting that needs settings under it",
+      "means": "Compose expects {where} to hold a group of settings, each on its own indented line with a name and a colon. The file gives it a single value on the same line instead.",
+      "fix": "Look at {where} in the file. Move what follows the colon onto its own lines underneath, indented with spaces, each written as name: value. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "duplicate-key",
+      "match": "line (?<line>\\d+): mapping key [\\\"'](?<key>[^\\\"']*)[\\\"'] already defined at line (?<first>\\d+)",
+      "sample": "failed to parse /tmp/staxx-explain/compose.yaml: line 5: mapping key \"restart\" already defined at line 4",
+      "title": "The same setting is written twice",
+      "means": "The setting {key} appears on line {first} and again on line {line}, under the same parent. Compose will not pick one for you, because it cannot tell which one you meant.",
+      "fix": "Look at lines {first} and {line}. Keep the one you want and delete the other. If they hold different values that both matter, merge them into one setting. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "yaml-missing-colon",
+      "match": "(?:yaml: line |go-yaml load error in .*? at L)(?<line>\\d+)\\S*: could not find expected ':'",
+      "sample": "yaml: line 6: could not find expected ':'",
+      "title": "A line is missing its colon",
+      "means": "Compose could not read line {line}. It looks like the name of a setting, but there is no colon after it, so Compose cannot tell where the name ends and the value starts. An opening quote with no closing quote can cause this too.",
+      "fix": "Look at line {line}. Make sure the setting's name is followed by a colon and a space, such as restart: always. Check that every quote on the line has a matching closing quote. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "yaml-block-indent",
+      "match": "(?:line |L\\d+\\.C\\d+-L|L)(?<line>\\d+)[^:]*: did not find expected key",
+      "sample": "yaml: line 2: did not find expected key",
+      "title": "Lines in a group are not lined up",
+      "means": "Compose lost its place near line {line}. Lines that belong to the same group have to start at exactly the same distance from the left edge. One line in that area starts one or two spaces off from the lines around it.",
+      "fix": "Look at line {line} and the lines just below it. Find the line that starts further in, or further out, than its neighbours, and line it up with them using spaces, not tabs. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "volume-no-target",
+      "match": "services\\.(?<service>[^.\\s]+)\\.volumes\\.\\[\\d+\\] is missing a mount target",
+      "sample": "service volume services.web.volumes.[0] is missing a mount target",
+      "title": "A volume has no path inside the container",
+      "means": "One of the volumes in the {service} service says what to share, but not where it should appear inside the container. Every volume needs both sides.",
+      "fix": "Find the volumes list in {service}. On the short form, write both paths with a colon between them, such as /mnt/user/appdata/app:/config. On the long form, add a target: line with the path inside the container. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/#volumes"
+    },
+    {
+      "id": "port-no-target",
+      "match": "services\\.(?<service>[^.\\s]+)\\.ports\\.\\[\\d+\\] is missing a target port",
+      "sample": "service ports services.web.ports.[0] is missing a target port",
+      "title": "A port has no number inside the container",
+      "means": "One of the ports in the {service} service gives the port on the server, but not the port the app listens on inside the container. Compose needs both to connect them.",
+      "fix": "Find the ports list in {service}. On the short form, write both numbers with a colon between them, such as \"8080:80\". On the long form, add a target: line with the app's own port. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/#ports"
+    },
+    {
+      "id": "env-file-missing",
+      "match": "env file (?<path>\\S+) not found",
+      "sample": "env file /tmp/staxx-explain/missing.env not found: stat /tmp/staxx-explain/missing.env: no such file or directory",
+      "title": "A settings file named in env_file is missing",
+      "means": "The file lists {path} under env_file, so Compose tries to read settings from it. There is no file at that path.",
+      "fix": "Create the file at {path}, or fix the name under env_file so it points at a file that exists. A path that does not start with a slash is read from the stack's own folder. If the file is optional, remove it from env_file. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/#env_file"
+    },
+    {
+      "id": "file-missing",
+      "match": "open (?<path>\\S+): no such file or directory",
+      "sample": "open /tmp/staxx-explain/other.yaml: no such file or directory",
+      "title": "A file the stack points to is missing",
+      "means": "Compose was told to read {path}, and there is no file there. This is usually a file named under include, or under extends with file, that was moved, renamed or never copied over.",
+      "fix": "Check the path {path}. Either put the file back at that path, or change the line in the compose file that names it. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/"
+    },
+    {
+      "id": "bad-project-name",
+      "match": "invalid project name [\\\"'](?<name>[^\\\"']*)[\\\"']",
+      "sample": "invalid project name \"My App\": must consist only of lowercase alphanumeric characters, hyphens, and underscores as well as start with a letter or number",
+      "title": "The stack's name has characters Compose will not accept",
+      "means": "Compose names each stack, and the name {name} breaks its rules. A name may only use small letters, numbers, hyphens and underscores, and must start with a letter or number. The name usually comes from a name: line at the top of the file, or from COMPOSE_PROJECT_NAME in the stack's .env file.",
+      "fix": "Change the name to small letters with no spaces, such as my-app, in whichever of those two places sets it. If neither sets one, rename the stack's folder the same way. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/version-and-name/#name-top-level-element"
     }
   ]
 }
