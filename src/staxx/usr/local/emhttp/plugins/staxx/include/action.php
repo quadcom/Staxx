@@ -2007,6 +2007,12 @@ switch ($action) {
     if ($job === '') staxx_fail($error);
     staxx_reply(['ok' => true, 'job' => $job]);
 
+  // ---- PLAN_259 — clearing Docker's build cache, a detached job ----
+  case 'images_clear_build_cache':
+    $job = staxx_build_cache_clear_job((string)($_POST['mode'] ?? ''), $error);
+    if ($job === '') staxx_fail($error);
+    staxx_reply(['ok' => true, 'job' => $job]);
+
   // ---- PLAN_181 item 10 — clearing one broken container's own record ----
   case 'images_remove_broken':
     $id = trim((string)($_POST['id'] ?? ''));

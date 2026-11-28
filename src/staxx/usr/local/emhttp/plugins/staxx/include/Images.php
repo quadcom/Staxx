@@ -6,8 +6,8 @@
  * container `docker inspect` cannot read (item 10). PLAN_180 Part 1. Also
  * the daily storage-alert pass (PLAN_181 Part D) that reads this same
  * listing and tells the page's notice bar when clutter is worth a look —
- * nothing here is ever removed on a schedule; only a person ticking a box
- * in this window removes anything.
+ * images are only ever removed by a person ticking a box in this window;
+ * the one scheduled removal is the weekly build-cache clear (PLAN_259).
  * Copyright 2026, StaXX contributors.
  *
  * Every image this file will ever offer for removal is first checked
@@ -823,7 +823,8 @@ function staxx_images_unused(string &$error): array {
              'groups' => ['keep' => [], 'dangling' => [], 'rebuilt' => [], 'older' => [], 'unused' => []],
              'totals' => ['removableCount' => 0, 'removableBytes' => 0, 'keptCount' => 0, 'keptBytes' => 0, 'wantedBytes' => 0],
              'sizing' => 'layers', 'layers' => [],
-             'broken' => $broken, 'storage' => staxx_images_storage()];
+             'broken' => $broken, 'storage' => staxx_images_storage(),
+             'buildCache' => staxx_build_cache()];
   }
 
   // Rules 4a/4c/6/7 all need docker image inspect's own view — RepoDigests,
@@ -1161,7 +1162,147 @@ function staxx_images_unused(string &$error): array {
     'layers'  => $sizingOk ? $layersOut : [],
     'broken'  => $broken,
     'storage' => staxx_images_storage(),
+    'buildCache' => staxx_build_cache(),
   ];
+}
+
+/* ------------------------------------------------------------ build cache -- */
+
+/**
+ * PLAN_259 — turns Docker's /system/df?type=build-cache answer into the
+ * figures the Images window and the storage alert use. Pure, so a suite can
+ * feed it a fixture. "Freeable" is what `docker builder prune` may take:
+ * not in use and not shared. "oldFreeable" is the part of that last used
+ * more than 7 days before $now and has no recent descendant, which is what
+ * the weekly clear and the window's default choice remove (see
+ * staxx_build_cache_old_ids()).
+ *
+ * @return array{ok:bool,entries:int,bytes:int,freeable:int,oldFreeable:int}
+ */
+function staxx_build_cache_parse(string $json, int $now): array {
+  $out  = ['ok' => false, 'entries' => 0, 'bytes' => 0, 'freeable' => 0, 'oldFreeable' => 0];
+  // The answer is {"BuildCache":[...]}; an empty cache gives [] or null there.
+  $data = json_decode($json, true);
+  if (!is_array($data) || !array_key_exists('BuildCache', $data)) return $out;
+  $list = $data['BuildCache'] ?? [];
+  if (!is_array($list)) return $out;
+  foreach ($list as $e) { if (!is_array($e)) return $out; }
+
+  $sizes = [];
+  foreach ($list as $e) {
+    $size = (int)($e['Size'] ?? 0);
+    $sizes[(string)($e['ID'] ?? '')] = $size;
+    $out['entries']++;
+    $out['bytes'] += $size;
+    if (!empty($e['InUse']) || !empty($e['Shared'])) continue;
+    $out['freeable'] += $size;
+  }
+  foreach (staxx_build_cache_old_ids($list, $now) as $id) $out['oldFreeable'] += $sizes[$id] ?? 0;
+  $out['ok'] = true;
+  return $out;
+}
+
+/**
+ * IDs of the build cache entries a "not used for 7 days" clear removes, leaf
+ * first. An entry qualifies when it is free (not in use, not shared), last
+ * used more than 7 days before $now, and every entry built on top of it also
+ * qualifies. Docker marks a parent as just used when its child is removed, so
+ * a single prune only takes the outermost layer; removing children before
+ * parents, one ID at a time, clears the whole old chain in one pass. Parents
+ * come under " Parents" (leading space, on some Docker builds), "Parents" or
+ * "Parent".
+ *
+ * @param array $list the BuildCache array from Docker
+ * @return string[]
+ */
+function staxx_build_cache_old_ids(array $list, int $now): array {
+  $old  = [];   // id => true for entries that are free and old on their own
+  $kids = [];   // parent id => [child ids]
+  foreach ($list as $e) {
+    if (!is_array($e)) continue;
+    $id = (string)($e['ID'] ?? '');
+    if ($id === '') continue;
+    foreach ([' Parents', 'Parents', 'Parent'] as $key) {
+      foreach ((array)($e[$key] ?? []) as $pid) {
+        if (is_string($pid) && $pid !== '') $kids[$pid][] = $id;
+      }
+    }
+    if (!empty($e['InUse']) || !empty($e['Shared'])) continue;
+    // RFC 3339 with nanoseconds, which strtotime() does not take: drop the fraction.
+    $used = strtotime(preg_replace('/\.\d+/', '', (string)($e['LastUsedAt'] ?? '')));
+    if ($used !== false && $used < $now - 7 * 86400) $old[$id] = true;
+  }
+  // Peel: emit an old entry once all its children are emitted. A child that
+  // is not old is never emitted, so it holds back every ancestor.
+  $done = [];
+  do {
+    $moved = false;
+    foreach ($old as $id => $_) {
+      if (isset($done[$id])) continue;
+      foreach ($kids[$id] ?? [] as $c) { if (!isset($done[$c])) continue 2; }
+      $done[$id] = true;
+      $moved = true;
+    }
+  } while ($moved);
+  return array_keys($done);
+}
+
+/** Docker's build cache figures, asked through the socket; ok=false and zeros on any failure. */
+function staxx_build_cache(): array {
+  $code = 1;
+  $json = staxx_sh('curl -s --max-time 15 --unix-socket '.escapeshellarg('/var/run/docker.sock').' '
+        . escapeshellarg('http://localhost/system/df?type=build-cache'), 20, $code);
+  if ($code !== 0) return ['ok' => false, 'entries' => 0, 'bytes' => 0, 'freeable' => 0, 'oldFreeable' => 0];
+  return staxx_build_cache_parse($json, time());
+}
+
+/**
+ * PLAN_259 — starts the detached clear. $mode is exactly 'older' (not used
+ * for 7 days) or 'all'; anything else is refused before a shell is reached.
+ */
+function staxx_build_cache_clear_job(string $mode, string &$error): string {
+  $error = '';
+  if ($mode !== 'older' && $mode !== 'all') {
+    $error = 'Choose either "older than 7 days" or "all unused" for the build cache clear.';
+    return '';
+  }
+  $php = staxx_php_bin().' -r '.escapeshellarg(
+    'require '.var_export(__DIR__.'/Images.php', true).'; '
+    .'exit(staxx_build_cache_do_clear('.var_export($mode, true).') ? 0 : 1);'
+  );
+  $inner = $php.' 2>&1; echo "'.STAXX_JOB_END.' $?"';
+  return staxx_spawn_job('clearing the build cache', $inner, $error);
+}
+
+/** Runs inside the detached job: prunes, then prints the closing line the window reads. */
+function staxx_build_cache_do_clear(string $mode): bool {
+  $before = staxx_build_cache();
+  $code = 1;
+  $failed = 0;
+  if ($mode === 'older') {
+    // One entry per call, children first: Docker's age filter alone only takes the outermost layer.
+    $q = 1;
+    $json = staxx_sh('curl -s --max-time 15 --unix-socket '.escapeshellarg('/var/run/docker.sock').' '
+          . escapeshellarg('http://localhost/system/df?type=build-cache'), 20, $q);
+    $data = json_decode($json, true);
+    if ($q === 0 && is_array($data) && is_array($data['BuildCache'] ?? [])) {
+      $code = 0;
+      foreach (staxx_build_cache_old_ids($data['BuildCache'] ?? [], time()) as $id) {
+        $c = 1;
+        staxx_sh(staxx_docker_bin().' builder prune -f --filter id='.escapeshellarg($id).' 2>&1', 60, $c);
+        if ($c !== 0) $failed++;
+      }
+    }
+  } else {
+    $out = staxx_sh(staxx_docker_bin().' builder prune -f 2>&1', 600, $code);
+    if (trim($out) !== '') echo trim($out).PHP_EOL;
+  }
+  $after = staxx_build_cache();
+  if ($code !== 0) { echo PHP_EOL."Docker could not clear the build cache.".PHP_EOL; return false; }
+  if ($failed > 0) echo PHP_EOL.'Docker would not remove '.$failed.($failed === 1 ? ' entry.' : ' entries.').PHP_EOL;
+  echo PHP_EOL.'Cleared the build cache and freed '
+     . staxx_images_human_bytes(max(0, $before['freeable'] - $after['freeable'])).'.'.PHP_EOL;
+  return true;
 }
 
 /**
@@ -1415,7 +1556,9 @@ function staxx_storage_alert_refresh(string &$error): array {
     $percent = $used / (int)$storage['total'] * 100;
   }
 
-  $clutterBytes = (int)$listing['totals']['removableBytes'];
+  // PLAN_259 — build cache counts toward the figure; its own weekly clear
+  // keeps it small, so clutter *age* above stays images-only.
+  $clutterBytes = (int)$listing['totals']['removableBytes'] + (int)($listing['buildCache']['freeable'] ?? 0);
 
   $cfg      = staxx_cfg();
   $pctLimit = (int)($cfg['STORAGE_ALERT_PERCENT'] ?? 85);

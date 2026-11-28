@@ -24507,12 +24507,19 @@
   // pulling would find nothing new. The server records the base it is
   // building against before it starts, so the row stops asking for a rebuild
   // it has just been given.
+  // A build leaves cache behind that no list shows; said once after a
+  // successful rebuild so the weekly clear and the manual route are findable.
+  var REBUILD_CACHE_NOTE = 'Building left cached files behind. StaXX clears ones older than a week every Sunday, or clear them now in Settings → Storage → Scan stored images.';
+
   function rebuildService(name, service, label) {
     var rows = containerRows(name, service);
     startRowJob({
       rows: rows, verb: 'rebuild', action: 'update-rebuild', fields: { name: name, service: service },
       failTitle: 'Could not rebuild ' + label,
-      after: function () { refreshUpdates(name, service); refreshStateSoon(); }
+      after: function (job) {
+        if (manageInst && job && job.exit === 0) manageInst.note(REBUILD_CACHE_NOTE);
+        refreshUpdates(name, service); refreshStateSoon();
+      }
     });
   }
 
@@ -28080,6 +28087,7 @@
       if (manageInst) {
         var ok = job && job.exit === 0;
         manageInst.note(ok ? label + ' finished.' : label + ' finished — exit ' + (job ? job.exit : '?') + '.');
+        if (ok && verb === 'rebuild') manageInst.note(REBUILD_CACHE_NOTE);
       }
       afterRun(verb, name, service)(job);
     }, service);
@@ -32330,6 +32338,10 @@
     if (!storage) return '';
     var total = storage.total || 0, free = storage.free || 0;
     var kept = totals.keptBytes || 0, removable = totals.removableBytes || 0;
+    // Unused build cache is clutter too, and the storage alert already counts
+    // it; leaving it out would draw it as "in use" and contradict the alert.
+    var bc = imagesData && imagesData.buildCache;
+    if (bc && bc.ok) removable += bc.freeable || 0;
     var inUse = Math.max(0, total - free - kept - removable);
     var byKey = { use: inUse, roll: kept, clut: removable, free: free };
 
@@ -32572,6 +32584,80 @@
     }
   }
 
+  // Build cache (PLAN_259): Docker's leftover build files, cleared as a
+  // whole by one command rather than ticked row by row, so it gets its own
+  // line under the storage bar. Hidden when the server could not read it.
+  var imagesBcMode = 'older';   // survives the redraws a reload causes
+
+  function imagesBcFigure(bc) {
+    return imagesBcMode === 'all' ? (bc.freeable || 0) : (bc.oldFreeable || 0);
+  }
+
+  function imagesBuildCacheHtml(bc) {
+    if (!bc || !bc.ok) return '';
+    var figure = imagesBcFigure(bc);
+    return '<div class="staxx-images-bc">' +
+      '<span>Build cache: ' + esc(imagesHumanBytes(bc.bytes || 0)) + ' in ' + (bc.entries || 0) +
+      ' entries. Clearing frees <strong id="staxx-images-bc-freed">' + esc(imagesHumanBytes(figure)) +
+      '</strong>.</span>' +
+      '<select class="staxx-input staxx-images-bc-mode" id="staxx-images-bc-mode" aria-label="Which build cache to clear">' +
+        '<option value="older"' + (imagesBcMode === 'older' ? ' selected' : '') + '>Older than 7 days</option>' +
+        '<option value="all"' + (imagesBcMode === 'all' ? ' selected' : '') + '>All unused</option>' +
+      '</select>' +
+      '<button type="button" class="staxx-btn" id="staxx-images-bc-clear"' + (figure ? '' : ' disabled') +
+      '>Clear build cache</button>' +
+    '</div>';
+  }
+
+  // Both buttons stay off while either job runs.
+  function imagesSetBusy(on) {
+    imagesRemove.disabled = on;
+    var clear = document.getElementById('staxx-images-bc-clear');
+    if (clear) clear.disabled = on;
+  }
+
+  function runImagesClearBuildCache() {
+    var sel = document.getElementById('staxx-images-bc-mode');
+    var mode = sel && sel.value === 'all' ? 'all' : 'older';
+    imagesSetBusy(true);
+    imagesMsg.textContent = 'Clearing…';
+    call('images_clear_build_cache', { mode: mode }, 15000).then(function (res) {
+      if (!res.ok || !res.job) {
+        imagesMsg.textContent = res.error || 'Could not start.';
+        imagesUpdateRemoveButton();
+        var clear = document.getElementById('staxx-images-bc-clear');
+        if (clear && imagesData && imagesData.buildCache) clear.disabled = !imagesBcFigure(imagesData.buildCache);
+        return;
+      }
+      imagesBody.innerHTML = '<pre class="staxx-images-joblog" id="staxx-images-joblog"></pre>';
+      imagesCancel.textContent = 'Close';
+      var finished = false, logText = '';
+      imagesWatch = setTimeout(function () {
+        if (!finished) imagesMsg.textContent = 'Still running — check the job log.';
+      }, 900000);
+      track(res.job, {
+        rows: [],
+        verb: 'images',
+        onText: function (text) {
+          logText += text;
+          if (!imagesModal.open) return;
+          var pre = document.getElementById('staxx-images-joblog');
+          if (pre) pre.textContent += text;
+        },
+        done: function () {
+          finished = true;
+          imagesStopWatch();
+          if (!imagesModal.open) return;
+          // The reload redraws the list, so the job's last line moves to the
+          // message area where the person can still read what was freed.
+          var lines = logText.trim().split('\n');
+          imagesMsg.textContent = lines[lines.length - 1] || '';
+          imagesReload();
+        }
+      });
+    });
+  }
+
   function renderImagesList() {
     if (!imagesData) return;
     var totals = imagesData.totals;
@@ -32582,6 +32668,7 @@
       html += '<p class="staxx-notice">' + esc(w) + '</p>';
     });
     html += imagesCapacityBarHtml(imagesData.storage, totals);
+    html += imagesBuildCacheHtml(imagesData.buildCache);
     // Build of layer counting, approved 2026-09-25: when Docker's own layer
     // sizes could not be read the window falls back to each image's full
     // size, which double-counts a layer shared between two clutter images
@@ -32613,12 +32700,12 @@
     });
     if (!ids.length) return;
 
-    imagesRemove.disabled = true;
+    imagesSetBusy(true);
     imagesMsg.textContent = 'Removing…';
     call('images_remove', { ids: ids.join(',') }, 15000).then(function (res) {
       if (!res.ok || !res.job) {
         imagesMsg.textContent = res.error || 'Could not start.';
-        imagesRemove.disabled = false;
+        imagesSetBusy(false);
         return;
       }
       imagesBody.innerHTML = '<pre class="staxx-images-joblog" id="staxx-images-joblog"></pre>';
@@ -32676,7 +32763,8 @@
       imagesData = {
         groups: res.groups, totals: res.totals, warnings: res.warnings || [],
         storage: res.storage || null, broken: res.broken || [],
-        sizing: res.sizing || 'approximate', layers: res.layers || {}
+        sizing: res.sizing || 'approximate', layers: res.layers || {},
+        buildCache: res.buildCache || null
       };
       renderImagesList();
     });
@@ -32696,7 +32784,8 @@
       imagesData = {
         groups: res.groups, totals: res.totals, warnings: res.warnings || [],
         storage: res.storage || null, broken: res.broken || [],
-        sizing: res.sizing || 'approximate', layers: res.layers || {}
+        sizing: res.sizing || 'approximate', layers: res.layers || {},
+        buildCache: res.buildCache || null
       };
       renderImagesList();
       imagesBody.scrollTop = scrollTop;
@@ -32711,6 +32800,17 @@
     imagesBody.addEventListener('click', function (event) {
       var btn = event.target.closest('[data-images-broken-remove]');
       if (btn) imagesBrokenRemove(btn.getAttribute('data-images-broken-remove'));
+      if (event.target.closest('#staxx-images-bc-clear')) runImagesClearBuildCache();
+    });
+
+    imagesBody.addEventListener('change', function (event) {
+      if (event.target.id !== 'staxx-images-bc-mode' || !imagesData || !imagesData.buildCache) return;
+      imagesBcMode = event.target.value === 'all' ? 'all' : 'older';
+      var figure = imagesBcFigure(imagesData.buildCache);
+      var freed = document.getElementById('staxx-images-bc-freed');
+      if (freed) freed.textContent = imagesHumanBytes(figure);
+      var clear = document.getElementById('staxx-images-bc-clear');
+      if (clear) clear.disabled = !figure;
     });
 
     if (imagesCancel) imagesCancel.addEventListener('click', function () { imagesModal.close(); });

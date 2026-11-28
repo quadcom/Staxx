@@ -301,6 +301,20 @@
   font-size: 1.2rem;
 }
 
+.staxx-images-bc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem 1rem;
+  margin: 0 0 1.2rem;
+  font-size: 1.3rem;
+}
+
+.staxx-scaffold .staxx-images-bc .staxx-images-bc-mode {
+  display: inline-block;
+  width: auto;
+}
+
 .staxx-images-group {
   margin: 0 0 1.2rem;
 }

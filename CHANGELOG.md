@@ -6,6 +6,9 @@ What changed in StaXX, newest first.
 
 ## Unreleased
 
+- The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
+- The storage warning and the summary email now count build cache as clutter. On a server that has build cache, the clutter figure is higher after this update even though nothing on disk changed.
+
 ## 00.07.00 — released 2026-11-20
 
 - Each exposed app now has an HTTP/2 switch in Proxy and DNS. An app already in Nginx Proxy Manager shows what Proxy Manager has, a new entry starts with it off, and StaXX changes it only when you flip the switch.
