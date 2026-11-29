@@ -32577,9 +32577,13 @@
     // which is only ever true while every default-on row is still ticked.
     var summaryEl = document.getElementById('staxx-images-summary-text');
     if (summaryEl) {
+      // The bar's clutter includes build cache, so "nothing is cluttering"
+      // is only true when the build cache line has nothing to free either.
+      var bcLeft = imagesData && imagesData.buildCache && imagesData.buildCache.ok && imagesData.buildCache.freeable;
       summaryEl.textContent = (imagesData && imagesData.totals.removableCount)
         ? freed.count + ' image' + (freed.count === 1 ? '' : 's') + ', ' + imagesHumanBytes(freed.bytes) +
           ', are clutter and can be removed.'
+        : bcLeft ? 'No images are clutter right now.'
         : 'Nothing is cluttering Docker’s storage right now.';
     }
   }
