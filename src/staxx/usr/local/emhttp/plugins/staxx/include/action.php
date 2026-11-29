@@ -1994,6 +1994,7 @@ switch ($action) {
       'layers'  => $listing['layers'] ?? [],
       'broken'  => $listing['broken'] ?? [],
       'storage' => $listing['storage'] ?? null,
+      'buildCache' => $listing['buildCache'] ?? null,
     ]);
 
   // ---- removing the ticked images — a detached job, same shape as every other one ----
