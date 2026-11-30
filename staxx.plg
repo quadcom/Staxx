@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.08.00_dev20261129">
+<!ENTITY version              "00.08.00_dev20261130">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "a4c3452f7bef9629630f6a2de7a9326b">
-<!ENTITY packageSHA256        "776833b689f03e53fe2615c726859cdc4db08deef993b8098279f7705f392da6">
+<!ENTITY packageMD5           "527bf703262150be622821a789cb658b">
+<!ENTITY packageSHA256        "547da2839a75555fd34ad053964ff8831adf529af881f2b791860842a9750047">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -37,8 +37,9 @@
 >
 
 <CHANGES>
-###00.08.00_dev20261129
+###00.08.00_dev20261130
 - The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
+- The Is StaXX in your backup? window now also lists app folders the Appdata Backup plugin skips because they are written by their drive's own path, such as /mnt/cache/appdata/app instead of /mnt/user/appdata/app. A Fix and apply button changes the path in the stack's file and restarts the stack, and the change can be undone from the stack's history. A notice on the stack list says when there are any.
 - The storage warning and the summary email now count build cache as clutter. On a server that has build cache, the clutter figure is higher after this update even though nothing on disk changed.
 ###00.07.00
 - Each exposed app now has an HTTP/2 switch in Proxy and DNS. An app already in Nginx Proxy Manager shows what Proxy Manager has, a new entry starts with it off, and StaXX changes it only when you flip the switch.
@@ -558,7 +559,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.08.00_dev20261129-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.08.00_dev20261130-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>
