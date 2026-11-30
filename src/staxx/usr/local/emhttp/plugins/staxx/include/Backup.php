@@ -261,4 +261,257 @@ function staxx_backup_partial_notice(string $configPath = STAXX_AB_CONFIG, ?bool
   }
   return false;
 }
+
+/**
+ * The "allowedSources" value from the plugin's config, normalised: the only
+ * folders its backup saves volumes from. Null when no claim can be made (same
+ * silence rule as staxx_backup_entries(): file, key or shape wrong, or nothing
+ * listed). It is a string of CRLF-separated lines in practice; a list is
+ * accepted too. An empty list is null because "every folder is skipped" would
+ * be an alarm built on a setting that was simply not understood.
+ */
+function staxx_backup_sources(string $configPath = STAXX_AB_CONFIG): ?array {
+  if (!is_file($configPath) || !is_readable($configPath)) return null;
+  $raw = @file_get_contents($configPath);
+  if ($raw === false || $raw === '') return null;
+  $cfg = @json_decode($raw, true);
+  if (!is_array($cfg) || !array_key_exists('allowedSources', $cfg)) return null;
+
+  $list = $cfg['allowedSources'];
+  if (is_string($list)) $list = preg_split('/\r\n|\r|\n/', $list);
+  if (!is_array($list)) return null;
+
+  $out = [];
+  foreach ($list as $item) {
+    if (!is_string($item)) return null;
+    $item = staxx_backup_norm($item);
+    if ($item !== '') $out[] = $item;
+  }
+  return $out === [] ? null : $out;
+}
+
+/** Is $p the folder $root or somewhere inside it? */
+function staxx_backup_under(string $p, string $root): bool {
+  return $root !== '' && ($p === $root || strpos($p, $root.'/') === 0);
+}
+
+/**
+ * The /mnt/user spelling the backup would save for a folder a container
+ * binds, or null when there is nothing to say. Pure: every input is a
+ * parameter. Appdata Backup keeps only volumes under its allowed folders, and
+ * the same folder written by its pool or disk path (/mnt/<pool>/appdata/x)
+ * is skipped without a word. Null when the folder is already allowed, is
+ * covered by an include-files entry or lives in StaXX's own store (both are
+ * backed up another way), is not under a pool, array disk or user0 at all
+ * (shares, remote mounts, rootshare), or when the /mnt/user spelling would not
+ * be allowed either, since then the fix would not help.
+ *
+ * @param string[] $allowed allowedSources, normalised
+ * @param string[] $include includeFiles, normalised
+ */
+function staxx_backup_skip_suggestion(string $source, array $allowed, array $include, string $storeRoot): ?string {
+  $source = staxx_backup_norm($source);
+  if ($source === '' || !preg_match('#^/mnt/([^/]+)/(.+)$#', $source, $m)) return null;
+  if (in_array($m[1], ['user', 'remotes', 'disks', 'addons', 'rootshare'], true)) return null;
+  $candidate = '/mnt/user/'.$m[2];
+
+  foreach (array_merge($allowed, $include) as $root) {
+    if (staxx_backup_under($source, $root)) return null;
+  }
+
+  $store = staxx_backup_norm($storeRoot);
+  if ($store !== '') {
+    $roots = [$store];
+    if (preg_match('#^/mnt/(?!user/)([^/]+)/(.+)$#', $store, $sm)) $roots[] = '/mnt/user/'.$sm[2];
+    foreach ($roots as $r) {
+      if (staxx_backup_under($source, $r) || staxx_backup_under($candidate, $r)) return null;
+    }
+  }
+
+  foreach ($allowed as $root) {
+    if (staxx_backup_under($candidate, $root)) return $candidate;
+  }
+  return null;
+}
+
+function staxx_backup_skips_file(): string {
+  $cfg = staxx_config_root();
+  return $cfg === '' ? '' : $cfg.'/backup-skips.json';
+}
+
+/**
+ * Which folders do the containers on this server bind in a way Appdata Backup
+ * skips? One `docker inspect` over every container, bind mounts only, leaving
+ * out containers the plugin is told to skip anyway. Saved to backup-skips.json
+ * for the page notice. Null when no claim can be made: plugin or setting
+ * absent, or Docker cannot be asked.
+ *
+ * Each item: stack ('' when the container is not a StaXX stack), service,
+ * container, source, target, suggest, fixable (the pool path is written in the
+ * stack's compose file, so StaXX can rewrite it), note (when it is not, which
+ * value to change), slow (the share is not exclusive, so /mnt/user costs
+ * speed).
+ *
+ * @return ?array<int,array<string,mixed>>
+ */
+function staxx_backup_skips(string $configPath = STAXX_AB_CONFIG): ?array {
+  $allowed = staxx_backup_sources($configPath);
+  if ($allowed === null) return null;
+  if (!staxx_docker_running()) return null;
+
+  $include = staxx_backup_entries($configPath) ?? [];
+  $cfg = @json_decode((string)@file_get_contents($configPath), true);
+  $skipSet = is_array($cfg['containerSettings'] ?? null) ? $cfg['containerSettings'] : [];
+  $store = staxx_store_root();
+
+  $code = 1;
+  $docker = escapeshellarg(staxx_docker_bin());
+  $ids = trim(staxx_sh($docker.' ps -aq', 20, $code));
+  if ($code !== 0) return null;
+  $containers = [];
+  if ($ids !== '') {
+    $out = staxx_sh($docker.' inspect '.implode(' ', array_map('escapeshellarg', preg_split('/\s+/', $ids))), 60, $code);
+    $containers = $code === 0 ? json_decode($out, true) : null;
+    if (!is_array($containers)) return null;
+  }
+
+  // A container belongs to a stack when its working_dir label is that stack's folder.
+  $dirs = [];
+  foreach (staxx_stack_compose_map() as $rel => $file) $dirs[rtrim(staxx_stack_dir($rel), '/')] = [$rel, $file];
+
+  $shares = @parse_ini_file('/var/local/emhttp/shares.ini', true) ?: [];
+  $exclusive = [];
+  foreach ($shares as $sec => $vals) {
+    if (is_array($vals)) $exclusive[trim((string)$sec, '"')] = (($vals['exclusive'] ?? '') === 'yes');
+  }
+
+  $texts = [];
+  $items = [];
+  foreach ($containers as $c) {
+    $name = ltrim((string)($c['Name'] ?? ''), '/');
+    if (($skipSet[$name]['skip'] ?? '') === 'yes') continue;
+    $labels = is_array($c['Config']['Labels'] ?? null) ? $c['Config']['Labels'] : [];
+    $wd = rtrim((string)($labels['com.docker.compose.project.working_dir'] ?? ''), '/');
+    [$rel, $file] = $dirs[$wd] ?? ['', ''];
+
+    foreach (($c['Mounts'] ?? []) as $mnt) {
+      if (($mnt['Type'] ?? '') !== 'bind') continue;
+      $src = (string)($mnt['Source'] ?? '');
+      $sug = staxx_backup_skip_suggestion($src, $allowed, $include, $store);
+      if ($sug === null) continue;
+
+      $root  = preg_replace('#^(/mnt/[^/]+/[^/]+).*$#', '$1', $src);
+      $share = basename($root);
+
+      $fixable = false;
+      $note = '';
+      if ($rel !== '') {
+        if (!isset($texts[$rel])) $texts[$rel] = (string)@file_get_contents($file);
+        $fixable = strpos($texts[$rel], $root) !== false;
+        if (!$fixable) {
+          $env = (string)@file_get_contents(staxx_stack_dir($rel).'/.env');
+          $note = strpos($env, $root) !== false
+            ? 'This folder comes from a setting in the stack\'s .env file. Change '.$root.' there to /mnt/user/'.$share.'.'
+            : 'This folder comes from a setting outside the compose file, so StaXX cannot change it. Change '.$root.' to /mnt/user/'.$share.' where it is set.';
+        }
+      }
+
+      $items[] = [
+        'stack' => $rel, 'service' => (string)($labels['com.docker.compose.service'] ?? ''),
+        'container' => $name, 'source' => $src, 'target' => (string)($mnt['Destination'] ?? ''),
+        'suggest' => $sug, 'fixable' => $fixable, 'note' => $note,
+        'slow' => !($exclusive[$share] ?? false),
+      ];
+    }
+  }
+
+  $save = staxx_backup_skips_file();
+  if ($save !== '' && (is_dir(dirname($save)) || @mkdir(dirname($save), 0755, true))) {
+    staxx_atomic_write($save, json_encode(['at' => time(), 'skips' => $items], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), 0600);
+  }
+  return $items;
+}
+
+/**
+ * What the page and the endpoint read: the last saved scan, or null when none
+ * has been saved yet.
+ *
+ * @return ?array{at:int, skips:array}
+ */
+function staxx_backup_skips_saved(): ?array {
+  $file = staxx_backup_skips_file();
+  $raw  = $file === '' ? false : @file_get_contents($file);
+  $data = $raw === false ? null : json_decode($raw, true);
+  return is_array($data) && is_array($data['skips'] ?? null) ? $data : null;
+}
+
+/**
+ * Swap one folder prefix for another in compose text, line by line. $from
+ * counts only where it ends a path (followed by /, a quote, a colon,
+ * whitespace or the end of the line) and does not continue a longer name, so
+ * /mnt/m2cache/appdata leaves /mnt/m2cache/appdata2 alone. Comment lines and
+ * everything else on a line, line endings included, stay exactly as written
+ * (rule 2: nothing the author wrote is lost).
+ *
+ * @return array{0:string,1:int} the new text and how many places changed
+ */
+function staxx_backup_replace_root(string $text, string $from, string $to): array {
+  if ($from === '') return [$text, 0];
+  $rx = '#(?<![\w./])'.preg_quote($from, '#').'(?=[/"\':\s]|$)#';
+  $total = 0;
+  $out = '';
+  foreach (preg_split('/(?<=\n)/', $text) as $line) {
+    $t = ltrim($line);
+    if ($t !== '' && $t[0] === '#') { $out .= $line; continue; }
+    $n = 0;
+    $out .= preg_replace_callback($rx, function () use ($to) { return $to; }, $line, -1, $n);
+    $total += $n;
+  }
+  return [$out, $total];
+}
+
+/**
+ * Rewrite one stack's compose file so every pool-path folder the backup skips
+ * is written as /mnt/user/<share>. Works from a fresh scan, never from
+ * anything the browser sent. Goes through the ordinary save, so the old text
+ * is in the stack's history and can be put back.
+ *
+ * @return array{changed?:array<int,array{0:string,1:string}>} empty on refusal, with $error set
+ */
+function staxx_backup_fix_stack(string $name, string &$error): array {
+  $error = '';
+  if (!staxx_valid_path($name)) { $error = 'That stack name is not valid.'; return []; }
+  $locked = staxx_stack_locked($name, 'changing its folders');
+  if ($locked !== '') { $error = $locked; return []; }
+
+  $skips = staxx_backup_skips();
+  if ($skips === null) { $error = 'StaXX could not read the backup plugin\'s settings or ask Docker, so nothing was changed.'; return []; }
+
+  $pairs = [];
+  foreach ($skips as $it) {
+    if ($it['stack'] !== $name || !$it['fixable']) continue;
+    $root = preg_replace('#^(/mnt/[^/]+/[^/]+).*$#', '$1', $it['source']);
+    $pairs[$root] = '/mnt/user/'.basename($root);
+  }
+  if ($pairs === []) { $error = 'Nothing in this stack\'s compose file needs changing. Check the stack again.'; return []; }
+
+  $file = staxx_find_compose_file(staxx_stack_dir($name));
+  $body = $file === '' ? false : @file_get_contents($file);
+  if ($body === false) { $error = 'No compose file could be read for this stack.'; return []; }
+
+  $changed = [];
+  foreach ($pairs as $from => $to) {
+    [$body, $n] = staxx_backup_replace_root($body, $from, $to);
+    if ($n > 0) $changed[] = [$from, $to];
+  }
+  if ($changed === []) { $error = 'Those folders are not written in the compose file, so nothing was changed.'; return []; }
+
+  // Same save as every editor save: a stack with no history keeps its current
+  // text as version one first, so the change can be undone.
+  $note = '';
+  staxx_record_seed($name, $note);
+  $note = '';
+  if (!staxx_save_stack($name, $body, $error, $note)) return [];
+  return ['changed' => $changed];
+}
 ?>

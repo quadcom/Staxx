@@ -183,6 +183,13 @@ run_storage() {
        . \$r['oldestDays'].' days oldest.'.PHP_EOL;
   " >> "${LOG}" 2>&1
   log "storage-alert pass finished."
+
+  # PLAN_260 — same pass refreshes the list of app folders the Appdata Backup
+  # plugin skips (Backup.php); the page notice reads the saved file.
+  "${php_bin}" -r "
+    require '${PLUGIN_DIR}/include/Backup.php';
+    staxx_backup_skips();
+  " >/dev/null 2>&1
 }
 
 run_buildcache() {

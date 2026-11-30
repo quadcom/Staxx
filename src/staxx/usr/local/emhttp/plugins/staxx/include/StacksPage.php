@@ -438,6 +438,27 @@ $firstRunJsFile = STAXX_ROOT.'/javascript/first-run.js';
     </div>
   <? endif; ?>
 
+  <?
+  // PLAN_260: app folders the Appdata Backup plugin silently skips, from the
+  // scan the daily pass saved. data-hash is the list itself, so a dismissal
+  // lasts until the list changes, same as the storage alert above; the
+  // sticky-notice lift in stacks.js leaves it to its own dismiss handling.
+  $skipSaved = staxx_backup_plugin_installed() ? staxx_backup_skips_saved() : null;
+  $skipCount = $skipSaved === null ? 0 : count($skipSaved['skips']);
+  if ($skipCount > 0):
+    $skipKeys = array_map(function ($s) { return $s['container'].'|'.$s['source']; }, $skipSaved['skips']);
+    sort($skipKeys);
+  ?>
+    <div class="staxx-notice" data-notice-kind="warn" id="staxx-backup-skips-notice"
+         data-hash="<?= htmlspecialchars(substr(sha1(implode(',', $skipKeys)), 0, 12), ENT_QUOTES) ?>">
+      <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+      <div>
+        <strong><?= $skipCount ?> <?= $skipCount === 1 ? _('app folder is left out of your backup.') : _('app folders are left out of your backup.') ?></strong>
+        <button type="button" class="staxx-link-btn" id="staxx-backup-skips-review"><?= _('Review') ?></button>
+      </div>
+    </div>
+  <? endif; ?>
+
   <!-- Said by the page itself rather than by a dialog, for cases with no
        dialog to say it in: an install caught on Unraid's Add Container page
        that StaXX then could not convert, or (Phase F) a container that

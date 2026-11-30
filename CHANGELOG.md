@@ -7,6 +7,7 @@ What changed in StaXX, newest first.
 ## Unreleased
 
 - The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
+- The Is StaXX in your backup? window now also lists app folders the Appdata Backup plugin skips because they are written by their drive's own path, such as /mnt/cache/appdata/app instead of /mnt/user/appdata/app. A Fix and apply button changes the path in the stack's file and restarts the stack, and the change can be undone from the stack's history. A notice on the stack list says when there are any.
 - The storage warning and the summary email now count build cache as clutter. On a server that has build cache, the clutter figure is higher after this update even though nothing on disk changed.
 
 ## 00.07.00 — released 2026-11-20

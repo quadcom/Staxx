@@ -596,7 +596,8 @@
     // keyed on its data-hash rather than cleared the moment the block
     // itself next renders absent.
     var stickyBlocks = scaffold.querySelectorAll(
-      '.staxx-notice[data-notice-kind]:not(.staxx-notice--card):not(#staxx-storage-alert-notice)'
+      '.staxx-notice[data-notice-kind]:not(.staxx-notice--card):not(#staxx-storage-alert-notice)' +
+      ':not(#staxx-backup-skips-notice)'
     );
     for (var sb = 0; sb < stickyBlocks.length; sb++) {
       (function (block) {
@@ -626,9 +627,11 @@
     // dismissal only ever silences the clutter set that earned it — a
     // later scan with a different hash gets a fresh id and shows again,
     // exactly the "returns only when the clutter set changes" rule this
-    // was built to.
-    var storageAlertBlock = document.getElementById('staxx-storage-alert-notice');
-    if (storageAlertBlock) {
+    // was built to. PLAN_260's backup-skips notice is dismissed the same way,
+    // returning only when the list of skipped folders changes.
+    ['staxx-storage-alert-notice', 'staxx-backup-skips-notice'].forEach(function (blockId) {
+      var storageAlertBlock = document.getElementById(blockId);
+      if (!storageAlertBlock) return;
       var saButtons = storageAlertBlock.querySelectorAll('button');
       var saAction = null;
       if (saButtons.length) {
@@ -645,10 +648,10 @@
       var saText = saTextClone.textContent.replace(/\s+/g, ' ').trim();
       storageAlertBlock.hidden = true;
       notices.add({
-        id: 'storage-alert-' + (storageAlertBlock.dataset.hash || ''),
+        id: blockId.replace(/^staxx-|-notice$/g, '') + '-' + (storageAlertBlock.dataset.hash || ''),
         kind: 'warn', text: saText, action: saAction, sticky: false
       });
-    }
+    });
   }
 
   // notices.add() above only paints when there is something sticky to add —
@@ -25920,6 +25923,13 @@
     openBackupDialog('');
   });
 
+  // PLAN_260 — the notice about app folders the backup skips opens the same
+  // window; its second section lists them.
+  var backupSkipsReviewBtn = document.getElementById('staxx-backup-skips-review');
+  if (backupSkipsReviewBtn) backupSkipsReviewBtn.addEventListener('click', function () {
+    openBackupDialog('');
+  });
+
   // Add a blank stack, From Apps and Import now live inside buildAddMenu()
   // (PLAN_173) — the toolbar's own #staxx-add-btn opens that through the
   // shared #staxx-menu rather than each keeping its own click listener.
@@ -32125,6 +32135,104 @@
    * destination that may not even be reachable from here.
    */
   function backupRender(res, oldPath) {
+    backupRenderStore(res, oldPath);
+    backupSkipsDraw();
+  }
+
+  /* PLAN_260 — "App folders your backup skips". The store check above
+   * rewrites backupBody wholesale on every poll, so this section keeps its
+   * state out here and is drawn again after each of those rewrites. It is
+   * fetched on open and after a fix, never polled. */
+  var backupSkips    = null;   // null = nothing to show; 'loading'; or the server's list
+  var backupSkipBusy = {};     // group key -> true while its fix runs
+  var backupSkipErr  = {};     // group key -> error sentence
+  var backupSkipDone = [];     // { name, lines[] } for fixes made while the window is open
+
+  function backupSkipsLoad() {
+    backupSkips = 'loading';
+    backupSkipsDraw();
+    call('backup-skips', { refresh: '1' }, 60000).then(function (res) {
+      backupSkips = (res && res.ok && res.skips && res.skips.length) ? res.skips : null;
+      backupSkipBusy = {};
+      backupSkipsDraw();
+    });
+  }
+
+  function backupSkipsHtml() {
+    if (backupSkips === 'loading') {
+      return '<h4>App folders your backup skips</h4><p class="staxx-hint" data-backup-skips="1">Checking app folders…</p>';
+    }
+    var groups = [], byKey = {};
+    (backupSkips || []).forEach(function (it) {
+      var key = it.stack ? 's:' + it.stack : 'c:' + it.container;
+      if (!byKey[key]) { byKey[key] = { key: key, stack: it.stack, name: it.stack || it.container, items: [] }; groups.push(byKey[key]); }
+      byKey[key].items.push(it);
+    });
+    if (!groups.length && !backupSkipDone.length) return '';
+    var h = '<h4>App folders your backup skips</h4>';
+    backupSkipDone.forEach(function (d) {
+      h += '<div class="staxx-backup-skip"><p class="staxx-backup-skip-name">' + esc(d.name) + '</p>' +
+        d.lines.map(function (l) { return '<p class="staxx-hint">' + esc(l) + '</p>'; }).join('') + '</div>';
+    });
+    groups.forEach(function (g) {
+      var fixable = !!g.stack && g.items.every(function (it) { return it.fixable; });
+      h += '<div class="staxx-backup-skip"><p class="staxx-backup-skip-name">' + esc(g.name) + '</p>';
+      g.items.forEach(function (it) {
+        h += '<p class="staxx-backup-skip-path">' + esc(it.source) + '<br>needs ' + esc(it.suggest) + '</p>';
+        if (!fixable) {
+          h += '<p class="staxx-hint">' + esc(g.stack ? it.note : 'Change this folder in the app\'s own settings.') + '</p>';
+        }
+      });
+      if (g.items.some(function (it) { return it.slow; })) {
+        h += '<p class="staxx-hint">This folder\'s share is spread over more than one drive, so the new path ' +
+          'goes through Unraid\'s shared folders and can be slower for databases.</p>';
+      }
+      if (fixable) {
+        h += '<div class="staxx-buttons staxx-buttons--inline"><button type="button" class="staxx-btn staxx-btn--primary" ' +
+          'data-backup-fix="' + esc(g.stack) + '"' + (backupSkipBusy[g.key] ? ' disabled' : '') + '>Fix and apply</button></div>';
+      }
+      if (backupSkipErr[g.key]) h += '<p class="staxx-notice staxx-notice--bad"><span>' + esc(backupSkipErr[g.key]) + '</span></p>';
+      h += '</div>';
+    });
+    return h;
+  }
+
+  // Draws the section at the end of the body, keeping the window's scroll.
+  function backupSkipsDraw() {
+    if (!backupModal || !backupModal.open) return;
+    var top = backupBody.scrollTop;
+    var old = backupBody.querySelector('.staxx-backup-skips');
+    if (old) old.remove();
+    var html = backupSkipsHtml();
+    if (html) backupBody.insertAdjacentHTML('beforeend', '<div class="staxx-backup-skips">' + html + '</div>');
+    backupBody.scrollTop = top;
+  }
+
+  function backupSkipFix(stack) {
+    var key = 's:' + stack;
+    backupSkipBusy[key] = true;
+    delete backupSkipErr[key];
+    backupSkipsDraw();
+    call('backup-fix-paths', { name: stack }, 60000).then(function (res) {
+      if (!res || !res.ok) {
+        backupSkipBusy[key] = false;
+        backupSkipErr[key] = (res && res.error) || 'Could not change the folders.';
+        backupSkipsDraw();
+        return;
+      }
+      var lines = (res.changed || []).map(function (p) {
+        return 'Changed ' + p[0] + ' to ' + p[1] + ' in the compose file.';
+      });
+      lines.push('Undo it from the stack\'s history.');
+      backupSkipDone.push({ name: stack, lines: lines });
+      backupSkipsDraw();
+      // Same hand-off as netFailGo(): up goes through run() so the usual
+      // guards still apply. The list is re-read once it finishes.
+      run(stack, 'up', backupSkipsLoad);
+    });
+  }
+
+  function backupRenderStore(res, oldPath) {
     var cov = res.coverage;
     if (!cov) {
       backupBody.innerHTML = '<p class="staxx-hint">Your backup plugin\'s settings could not be ' +
@@ -32186,11 +32294,15 @@
     backupBody.innerHTML = '<p class="staxx-hint">Checking…</p>';
     if (!backupModal.open) backupModal.showModal();
     backupStopWatch();
+    backupSkipBusy = {}; backupSkipErr = {}; backupSkipDone = [];
     backupPoll(backupLastOld, Date.now() + 300000);
+    backupSkipsLoad();
   }
 
   if (backupModal) {
     backupBody.addEventListener('click', function (event) {
+      var fix = event.target.closest('[data-backup-fix]');
+      if (fix) { if (!fix.disabled) backupSkipFix(fix.getAttribute('data-backup-fix')); return; }
       if (!event.target.closest('[data-backup-copy]')) return;
       var pre = document.getElementById('staxx-backup-paths');
       copyText(pre ? pre.textContent : '', function (m) { backupMsg.textContent = m; });

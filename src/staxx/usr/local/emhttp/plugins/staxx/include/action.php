@@ -3135,6 +3135,30 @@ switch ($action) {
       'oldListed' => $old === '' ? null : staxx_backup_lists_path($old),
     ]);
 
+  /* ---- app folders the Appdata Backup plugin will skip (PLAN_260) ----
+   *
+   * The saved scan, or a fresh one when refresh=1 or nothing is saved yet. A
+   * scan reads live Docker, so only an explicit ask (the dialog opening, the
+   * daily pass) pays for one. 'skips' is null when the plugin's settings or
+   * Docker cannot be read: the browser says nothing in that case.
+   */
+  case 'backup-skips':
+    if (staxx_backup_sources() === null) staxx_reply(['ok' => true, 'skips' => null, 'at' => null]);
+    $saved = staxx_backup_skips_saved();
+    if (!empty($_POST['refresh']) || $saved === null) {
+      $fresh = staxx_backup_skips();
+      $saved = $fresh === null ? null : ['at' => time(), 'skips' => $fresh];
+    }
+    staxx_reply(['ok' => true, 'skips' => $saved['skips'] ?? null, 'at' => $saved['at'] ?? null]);
+
+  // ---- rewrite a stack's pool-path folders to /mnt/user so the backup keeps them ----
+  case 'backup-fix-paths':
+    $name = (string)($_POST['name'] ?? '');
+    staxx_need_stack($name);
+    $fix = staxx_backup_fix_stack($name, $error);
+    if ($error !== '') staxx_fail($error);
+    staxx_reply(['ok' => true, 'changed' => $fix['changed'] ?? []]);
+
   // ---- start moving the stacks folder to a new location ----
   case 'relocate':
     $job = staxx_relocate_start((string)($_POST['dest'] ?? ''), $error);
