@@ -314,8 +314,10 @@
   word-break: break-all;
 }
 
-.staxx-backup-skip .staxx-hint {
+/* These lines say what to change, so they read as text, not as a dimmed hint. */
+.staxx-scaffold .staxx-backup-skip .staxx-hint {
   margin: 0.4rem 0;
+  color: inherit;
 }
 
 /* PLAN_180 Part 1 — the "Scan stored images" window. Plain rows in a plain
