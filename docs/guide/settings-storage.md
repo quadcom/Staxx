@@ -33,6 +33,15 @@ Two links sit under the Data store box:
 
   ![The Is StaXX in your backup? dialog when the folder is not listed: the data store path in a box, a Copy the path button, an Open your backup settings button, and a line saying it is watching for the folder to appear](../images/guide/settings-backup-dialog.png)
 
+  The same window lists **App folders your backup skips**. These are folders your apps use that are
+  written with their drive's own path, such as `/mnt/cache/appdata/app`, where the backup plugin
+  only saves `/mnt/user/appdata/app`. Press **Fix and apply** to change the path in the stack's file
+  and restart the stack. The old version stays in the stack's history. When a folder is set outside
+  the compose file, the window says which value to change and where. A notice on the stack list
+  tells you when any are found.
+
+  ![The Is StaXX in your backup? dialog: the line Found in your backup plugin's list, then App folders your backup skips with three boxes: Media/jellyfin with two folders on /mnt/cache/appdata and the /mnt/user/appdata path each needs, and a Fix and apply button; Tools/photos with a sentence saying its folder comes from the stack's .env file and which value to change, and a line saying its share is spread over more than one drive; and old-notes, an app outside StaXX, with Change this folder in the app's own settings](../images/guide/settings-backup-skips.png)
+
 ## Copies on the flash drive
 
 | Setting | Choices | Default | What it does |
