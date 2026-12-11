@@ -18619,3 +18619,31 @@ html.staxx-noscroll body {
   }
   .staxx-webchip--near { grid-column: 4; }
 }
+
+/* PLAN_261 — the Webhooks groups in the stack editor and the server list in
+ * Settings: one compact line per webhook, a Secret line on top. Lines are
+ * flex rows so the address takes the spare width; every size stays at or
+ * above the page's 13px body text. */
+.staxx-scaffold .staxx-wh-rows { display: flex; flex-direction: column; gap: 0.6rem; margin: 0.6rem 0; }
+.staxx-scaffold .staxx-wh-row { display: flex; align-items: center; gap: 0.8rem; padding-left: 1rem; }
+.staxx-scaffold .staxx-wh-row .staxx-input { font-size: 1.3rem; }
+.staxx-scaffold .staxx-wh-row select.staxx-input { flex: 0 0 auto; width: auto; }
+.staxx-scaffold .staxx-wh-row input.staxx-input { flex: 1 1 auto; min-width: 8rem; width: auto; }
+.staxx-scaffold .staxx-wh-row .staxx-wh-ctl { transition: opacity 0.15s; }
+.staxx-scaffold .staxx-wh-row.staxx-wh-row--off .staxx-wh-ctl { opacity: 0.55; }
+.staxx-scaffold .staxx-wh-status { flex: 0 0 2rem; width: 2rem; text-align: center; font-size: 1.5rem; cursor: default; }
+.staxx-scaffold .staxx-wh-status.is-ok { color: #4caf50; }
+.staxx-scaffold .staxx-wh-status.is-warn { color: #ff9800; }
+.staxx-scaffold .staxx-wh-icobtn { flex: 0 0 auto; min-width: 3rem; padding: 0.3rem 0.6rem; font-size: 1.3rem; color: var(--sm-fg); cursor: pointer; }
+.staxx-scaffold .staxx-wh-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; padding: 0.6rem 0 0.6rem 1rem; }
+.staxx-scaffold .staxx-wh-secret .staxx-upd-label { font-size: 1.3rem; min-width: 6rem; }
+.staxx-scaffold .staxx-wh-mask { font-family: monospace; font-size: 1.3rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-wh-reveal { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin-left: 1rem; }
+.staxx-scaffold .staxx-wh-reveal .staxx-input { font-family: monospace; flex: 1 1 30rem; width: auto; }
+.staxx-scaffold .staxx-wh-note { margin: 0; font-size: 1.3rem; line-height: 2rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-wh-hint { margin: 0.6rem 0; padding-left: 1rem; font-size: 1.3rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-wh-addwrap { padding: 0.4rem 0 0.4rem 1rem; }
+.staxx-scaffold .staxx-wh-addwrap .staxx-add { color: var(--sm-fg); font-size: 1.3rem; }
+.staxx-scaffold .staxx-wh-group-note { margin: 0 0 0.8rem; padding-left: 1rem; font-size: 1.3rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-wh-unreadable { flex: 1 1 auto; margin: 0; font-size: 1.3rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-wh-note--full { flex: 1 1 100%; padding-left: 1rem; }

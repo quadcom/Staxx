@@ -1567,6 +1567,9 @@ function staxx_storage_alert_refresh(string &$error): array {
   if ($dayLimit < 1 || $dayLimit > 365) $dayLimit = 30;
 
   $alert = staxx_storage_alert_rule($percent, $clutterBytes, $oldestDays, $pctLimit, $dayLimit);
+  // Read before the new answer is written below: the webhook fires when the
+  // alert is raised, not on every daily pass that finds it still raised.
+  $wasAlert = !empty(staxx_storage_alert_state()['alert']);
 
   // The hash keys the page's dismiss button — a different clutter set
   // (something removed, something new left behind) gets a different hash,
@@ -1592,6 +1595,11 @@ function staxx_storage_alert_refresh(string &$error): array {
     if (is_dir($dir) || @mkdir($dir, 0755, true)) {
       staxx_atomic_write($alertFile, json_encode($result, JSON_PRETTY_PRINT), 0600);
     }
+  }
+
+  if ($alert && !$wasAlert && function_exists('staxx_webhook_dispatch')) {
+    staxx_webhook_dispatch([['event' => 'cleanup', 'stack' => '',
+      'reason' => staxx_images_human_bytes($clutterBytes).' of old images can be cleaned up.']]);
   }
 
   return ['ok' => true] + $result;

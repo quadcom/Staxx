@@ -71,6 +71,7 @@ require_once '/usr/local/emhttp/plugins/staxx/include/Dashboard.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Feedback.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/ComposeErrors.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/ErrorReports.php';
+require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
 
 function staxx_reply(array $payload, int $status = 200): void {
   $stray = '';
@@ -3158,6 +3159,53 @@ switch ($action) {
     $fix = staxx_backup_fix_stack($name, $error);
     if ($error !== '') staxx_fail($error);
     staxx_reply(['ok' => true, 'changed' => $fix['changed'] ?? []]);
+
+  /* ---- webhooks (PLAN_261) ----
+   *
+   * 'name' is a stack path, or STAXX_WEBHOOK_SERVER for the server-wide list;
+   * 'service' is '' for the stack-wide block, a service name, or the same
+   * server marker. The secret is only ever returned by 'make', once. */
+  case 'webhook-secret':
+  case 'webhook-test':
+  case 'webhook-state':
+    $whName = (string)($_POST['name'] ?? '');
+    $whSvc  = (string)($_POST['service'] ?? '');
+    if ($whName === STAXX_WEBHOOK_SERVER || $whSvc === STAXX_WEBHOOK_SERVER) { $whName = STAXX_WEBHOOK_SERVER; $whSvc = ''; }
+    else {
+      staxx_need_stack($whName);
+      if ($whSvc !== '' && !staxx_valid_name($whSvc)) staxx_fail('That is not a valid service name.');
+    }
+    if (staxx_config_root() === '') staxx_fail('Choose a data store first; StaXX keeps webhook secrets and call history there.');
+
+    if ($action === 'webhook-state') {
+      $st = staxx_webhook_state($whName);
+      staxx_reply(['ok' => true, 'secrets' => (object)$st['secrets'], 'log' => $st['log']]);
+    }
+    if ($action === 'webhook-test') {
+      $whUrl = trim((string)($_POST['url'] ?? ''));
+      if ($whUrl === '') staxx_fail('Type the webhook address first.');
+      $res = staxx_webhook_test($whName, $whSvc, $whUrl);
+      staxx_reply(['ok' => $res['ok'], 'status' => $res['status'], 'message' => $res['message']]);
+    }
+    $whOp = (string)($_POST['op'] ?? '');
+    if ($whOp === 'make') {
+      $secret = staxx_webhook_secret_make($whName, $whSvc);
+      if ($secret === '') staxx_fail('The secret could not be saved. Check the data store is writable.');
+      staxx_reply(['ok' => true, 'secret' => $secret]);
+    }
+    if ($whOp === 'remove') {
+      if (!staxx_webhook_secret_remove($whName, $whSvc)) staxx_fail('The secret could not be removed. Check the data store is writable.');
+      staxx_reply(['ok' => true]);
+    }
+    staxx_fail('Say whether to make or remove the secret.');
+
+  case 'webhook-server-get':
+    staxx_reply(['ok' => true, 'webhooks' => staxx_webhook_server_load()]);
+
+  case 'webhook-server-save':
+    $whList = json_decode((string)($_POST['webhooks'] ?? ''), true);
+    if (!staxx_webhook_server_save($whList, $error)) staxx_fail($error);
+    staxx_reply(['ok' => true, 'webhooks' => staxx_webhook_server_load()]);
 
   // ---- start moving the stacks folder to a new location ----
   case 'relocate':

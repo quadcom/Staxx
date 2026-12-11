@@ -33,6 +33,8 @@ require_once '/usr/local/emhttp/plugins/staxx/include/Links.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Folders.php';
 // staxx_update_notify() below is the low-level call; Notify.php decides what is said and when.
 require_once '/usr/local/emhttp/plugins/staxx/include/Notify.php';
+// For staxx_webhook_dispatch(): the queue, the found pass and the pinned pass all raise webhooks (PLAN_261).
+require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
 
 if (defined('STAXX_UPDATERUN_LOADED')) return;
 define('STAXX_UPDATERUN_LOADED', true);
@@ -523,6 +525,7 @@ function staxx_update_pinned_reminder_pass(): void {
   $images = (array)($state['images'] ?? []);
   $stillPinned = [];
   $pinnedEvents = [];
+  $allPinned = [];
 
   foreach (staxx_folder_layout(staxx_stack_states()) as $row) {
     if ($row['type'] !== 'stack') continue;
@@ -536,6 +539,9 @@ function staxx_update_pinned_reminder_pass(): void {
       $image = trim((string)($svcMeta['image'] ?? ''));
       $at = strpos($image, '@');
       if ($at === false || !preg_match('/^sha256:[0-9a-f]{64}$/', substr($image, $at + 1))) continue;
+
+      // Webhooks hear about every pinned service, whatever the notify switch says.
+      $allPinned[] = ['event' => 'pinned', 'stack' => $stack['name'], 'service' => (string)$svc, 'image' => $image];
 
       $resolved = staxx_update_policy_from_meta($meta, $svc, $global)['notifyPinned'];
       if (!($resolved ?? $global['notifyPinned'])) continue;
@@ -593,6 +599,7 @@ function staxx_update_pinned_reminder_pass(): void {
   // The weekly reminder rides in the summary (Notify.php) rather than being a
   // message of its own; the clocks below are unchanged.
   if ($sendDue && $pinnedEvents) staxx_notify_pinned_due($pinnedEvents);
+  if ($sendDue) staxx_webhook_dispatch($allPinned);   // on the same weekly clock as the reminder
 
   $toSave = ['images' => $images, 'pinnedWalkAt' => $now];
   if ($sendDue || $firstRun) $toSave['pinnedNoticeAt'] = $now;
@@ -1768,6 +1775,9 @@ function staxx_update_queue_tick(): array {
     // neither does the message; see the 'failed' state set above.
     $events = staxx_update_queue_events($items, $names, $settings);
     if ($events !== []) staxx_notify_events($events);
+    // Webhooks are not gated by the notify switches above, so they ask for the
+    // unfiltered list.
+    staxx_webhook_dispatch(array_map('staxx_webhook_from_notify_event', staxx_update_queue_events($items, [], $settings, true)));
     // Set once the terminal state has been looked at, whether or not
     // anything wanted a message — otherwise a queue left idle would
     // re-evaluate this block on every tick for no reason, and a setting
@@ -1980,7 +1990,7 @@ function staxx_update_found_containers(array $images, array $refs, array $stackF
  *
  * @return array[] events for staxx_notify_events()
  */
-function staxx_update_found_events(array $images, array $refs, array $stackFiles, array $global): array {
+function staxx_update_found_events(array $images, array $refs, array $stackFiles, array $global, bool $all = false): array {
   $events    = [];
   $metaCache = [];
 
@@ -2002,7 +2012,7 @@ function staxx_update_found_events(array $images, array $refs, array $stackFiles
       $meta  = $metaCache[$refStack];
       $wants = $meta['ok'] ? (staxx_update_policy_from_meta($meta, $refSvc, $global)['notifyFound'] ?? $global['notifyFound'])
                            : $global['notifyFound'];
-      if (!$wants) continue;
+      if (!$wants && !$all) continue;   // $all: the webhooks ignore the notify switches
 
       $e = (array)$images[$img];
       $event = ['kind' => 'found', 'stack' => $refStack, 'service' => $refSvc, 'image' => (string)$img,
@@ -2098,9 +2108,10 @@ function staxx_update_image_size(string $image): int {
  * @param array $items the queue's items
  * @param array $names staxx_update_queue_notify_names()'s return
  * @param array $global staxx_update_settings()'s return
+ * @param bool  $all true for the webhooks: every finished item, ignoring $names and the notify switches
  * @return array[]
  */
-function staxx_update_queue_events(array $items, array $names, array $global): array {
+function staxx_update_queue_events(array $items, array $names, array $global, bool $all = false): array {
   $stackFiles = staxx_update_stack_files();
   $images     = (array)(staxx_update_state()['images'] ?? []);
   $events     = [];
@@ -2109,7 +2120,7 @@ function staxx_update_queue_events(array $items, array $names, array $global): a
     $state = $item['state'] ?? '';
     $stack = (string)($item['stack'] ?? '');
     if ($state !== 'done' && $state !== 'failed') continue;
-    if (!in_array($stack, $state === 'done' ? $names['done'] : $names['failed'], true)) continue;
+    if (!$all && !in_array($stack, $state === 'done' ? $names['done'] : $names['failed'], true)) continue;
 
     $file = $stackFiles[$stack] ?? '';
     $meta = $file !== '' ? staxx_compose_meta($file) : ['ok' => false];
@@ -2130,7 +2141,7 @@ function staxx_update_queue_events(array $items, array $names, array $global): a
     foreach ($services as $svc => $svcMeta) {
       $image = trim((string)($svcMeta['image'] ?? ''));
       if ($image === '') continue;
-      if (!(staxx_update_policy_from_meta($meta, $svc, $global)['notifyInstalled'] ?? $global['notifyInstalled'])) continue;
+      if (!$all && !(staxx_update_policy_from_meta($meta, $svc, $global)['notifyInstalled'] ?? $global['notifyInstalled'])) continue;
 
       $entry = (array)($images[$image] ?? []);
       $prev  = (array)(staxx_image_history($stack, (string)$svc)[0] ?? []);
