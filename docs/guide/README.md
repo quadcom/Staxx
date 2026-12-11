@@ -40,6 +40,8 @@ This guide is written in English only.
   row.
 - **[Row marks and icons](marks.md)** — a quick key to every mark and colour on the stacks page:
   what each one means and what to do about it.
+- **[Webhooks](webhooks.md)** — calling a web address of your own when an app updates, stops, starts
+  or is recreated, so another machine can react.
 - **[Network map](network-map.md)** — finding a free address or port, and what to do when an app's
   address is already taken
 - **[File locations and the data store](where-things-live.md)** — what is in the data store, what is
