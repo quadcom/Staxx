@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-23",
+  "version": "2026-12-16",
   "entries": [
     {
       "id": "number-key",
@@ -217,6 +217,42 @@
       "means": "Compose names each stack, and the name {name} breaks its rules. A name may only use small letters, numbers, hyphens and underscores, and must start with a letter or number. The name usually comes from a name: line at the top of the file, or from COMPOSE_PROJECT_NAME in the stack's .env file.",
       "fix": "Change the name to small letters with no spaces, such as my-app, in whichever of those two places sets it. If neither sets one, rename the stack's folder the same way. Then run the check again.",
       "docs": "https://docs.docker.com/reference/compose-file/version-and-name/#name-top-level-element"
+    },
+    {
+      "id": "list-item-mapping",
+      "match": "services\\.(?<service>[^.\\s]+)\\.(?<key>[^.\\s]+)\\.\\[\\d+\\]: unexpected type map",
+      "sample": "services.web.environment.[0]: unexpected type map[string]interface {}",
+      "title": "A list item is written as a setting",
+      "means": "In the {service} service, one item in the {key} list is written as a name, a colon and a value. In a list that starts each line with a dash, every item has to be one plain value.",
+      "fix": "Write that item as one value. For environment, write NAME=value after the dash, such as - TZ=Europe/London, or remove the dashes and write every line as NAME: value. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/#environment"
+    },
+    {
+      "id": "empty-list-item",
+      "match": "services\\.(?<service>[^.\\s]+)\\.(?<key>[^.\\s]+)\\.\\[\\d+\\]: unexpected type <nil>",
+      "sample": "services.web.cap_drop.[0]: unexpected type <nil>",
+      "title": "A list has an empty item",
+      "means": "The {key} list in the {service} service has a line with a dash and nothing after it. Compose cannot read an item that is empty.",
+      "fix": "Find the dash with nothing after it under {key}. Write the value after it, or delete the line. If the list is now empty, delete {key} too. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/"
+    },
+    {
+      "id": "unknown-anchor",
+      "match": "unknown anchor '(?<name>[^']*)' referenced",
+      "sample": "yaml: unknown anchor 'common' referenced",
+      "title": "A shortcut points at nothing",
+      "means": "The file uses *{name} to repeat a block written elsewhere, but no block is marked &{name} above it. The mark is missing, spelled differently, or comes later in the file.",
+      "fix": "Check that *{name} and &{name} are spelled the same. Move the block marked &{name} above every line that uses *{name}. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/fragments/"
+    },
+    {
+      "id": "network-item-not-string",
+      "match": "services\\.(?<service>[^.\\s]+)\\.networks\\.\\d+ must be a string",
+      "sample": "validating /tmp/staxx-explain/compose.yaml: services.web.networks.0 must be a string",
+      "title": "A network in the list has settings under it",
+      "means": "The {service} service lists its networks with dashes, and one of them has settings under it, such as a fixed address. When networks are listed with dashes, each one can only be a name.",
+      "fix": "To give a network settings, remove the dashes. Write each network as its name and a colon, with its settings indented under it, such as frontend: and then ipv4_address: on the next line. Then run the check again.",
+      "docs": "https://docs.docker.com/reference/compose-file/services/#networks"
     }
   ]
 }
