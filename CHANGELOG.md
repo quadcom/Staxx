@@ -4,6 +4,8 @@ What changed in StaXX, newest first.
 
 ---
 
+## Unreleased
+
 ## 00.08.00 — released 2026-12-16
 
 - The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
