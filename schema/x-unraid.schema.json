@@ -38,6 +38,7 @@
         "readme":   { "type": "string", "format": "uri", "pattern": "^https?://" },
         "author":   { "type": "string" },
         "update":   { "$ref": "#/$defs/update" },
+        "webhooks": { "$ref": "#/$defs/webhooks", "description": "Addresses StaXX calls when something happens to any service in this stack (PLAN_261). A service can add its own list." },
         "imported": { "$ref": "#/$defs/imported" },
         "sections": {
           "type": "object",
@@ -172,6 +173,10 @@
           "$ref": "#/$defs/update",
           "description": "Overrides the stack-level update block for this service alone; falls back to it, then to the global setting, when absent."
         },
+        "webhooks": {
+          "$ref": "#/$defs/webhooks",
+          "description": "Addresses StaXX calls when something happens to this service alone, in addition to the stack-wide list."
+        },
         "network_stash": {
           "type": "string",
           "description": "A clipboard, not a description of anything: written only by the network-mode picker, and read only when that same control is asked to restore it. Holds this service's own networks: block exactly as it stood before network_mode replaced it — a JSON object holding the block's own lines verbatim (comments, fixed addresses and all) rather than read into values and rebuilt, plus the name of the key it followed so it goes back in the same place. Both halves matter: a restore that rebuilt the lines would lose the comments, and one that ignored the position would reorder the file. Together they make a set-aside and a restore byte-for-byte. Not validated as YAML here for the same reason sections' own stash is not: it is one opaque string to this schema, not a second copy of the compose structure. Meaningless, and ignored, on a service that is not currently using network_mode."
@@ -215,6 +220,35 @@
           "type": "boolean",
           "default": true,
           "description": "Turns the Nginx Proxy Manager entry on or off. Absent means on, for the same reason websockets is: turning it back on removes the key, and only off is ever spelled out. It does not affect Pi-hole."
+        }
+      }
+    },
+
+    "webhooks": {
+      "type": "array",
+      "description": "One entry per webhook: one event and one address. The signing secret is never written here; StaXX keeps it in its own private file.",
+      "items": { "$ref": "#/$defs/webhook" }
+    },
+
+    "webhook": {
+      "type": "object",
+      "description": "StaXX sends a POST with a JSON body to url when event happens (PLAN_261). The server-wide events dockerdown, dockerback and cleanup are not offered here; they live in StaXX's own settings.",
+      "additionalProperties": false,
+      "required": ["event", "url"],
+      "properties": {
+        "event": {
+          "type": "string",
+          "enum": ["installed", "failed", "found", "pinned", "stopped", "started", "restarted", "recreated", "unhealthy", "healthy", "restarting"]
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "description": "Where the call goes. A ${VAR} inside it is filled from the stack's .env like any other value."
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Absent means on. Turning a webhook off keeps its line."
         }
       }
     },

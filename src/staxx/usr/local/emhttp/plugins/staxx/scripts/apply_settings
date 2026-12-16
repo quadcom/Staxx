@@ -332,6 +332,10 @@ if [[ "${skip_cron_rewrite}" != "true" ]]; then
   # time — not user-configurable the way the check time is.
   cron_lines+=("45 3 * * * ${PLUGIN_DIR}/scripts/update-check storage &> /dev/null")
 
+  # PLAN_259 - Sundays 03:55: clear build cache not used for 7 days.
+  # Unconditional, like the storage pass: it is rebuildable cache only.
+  cron_lines+=("55 3 * * 0 ${PLUGIN_DIR}/scripts/update-check buildcache &> /dev/null")
+
   # PLAN_212 — the daily fetch of Docker error explanations (and the send of
   # any unexplained message waiting). Unconditional like the storage pass:
   # whether anything is sent is the Integrations switch's business.

@@ -15,6 +15,10 @@ the container is the installed, running program. One image can run as many conta
 container's name is whatever `container_name:` says in the compose file, or one Docker makes up if
 that key is absent — an ordinary compose field, not something StaXX renames.
 
+**Build cache** — the pieces Docker keeps each time it builds an app's image on your server, so the
+next build is faster. It grows with every build and can be cleared at any time; the only cost is a
+slower next build. See [Scan stored images](guide/settings-storage.md#scan-stored-images).
+
 **Health check** — a small test a container runs again and again to show the app inside is
 working, not just running. See [Health checks](guide/health-checks.md).
 

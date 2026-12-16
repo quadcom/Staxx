@@ -11344,6 +11344,127 @@ console.log('\nIC. insertChild writes one new key under a parent');
   });
 })();
 
+/* ---- x-unraid.webhooks (PLAN_261) ---------------------------------------- */
+
+(function () {
+  function wh(text, fn) {
+    var d = Y.parse(text);
+    var r = fn(d);
+    return { out: Y.serialise(d), r: r, doc: d };
+  }
+  var svc = 'services:\n  a:\n    image: x\n    x-unraid:\n      # keep me\n      icon: a.png   # the icon\n';
+  var HOOK = 'http://192.168.1.20:9123/staxx?reason=installed';
+
+  // add to a service with no list yet
+  var r = wh(svc, function (d) { return Y.addWebhook(d, 'a', { event: 'installed', url: HOOK, enabled: true }); });
+  ok('add to a service with no list writes the key and one item, comments kept',
+     r.r === true && r.out === svc +
+       '      webhooks:\n        - event: installed\n          url: ' + HOOK + '\n', JSON.stringify(r.out));
+  var added = r.out;
+
+  // second item
+  r = wh(added, function (d) { return Y.addWebhook(d, 'a', { event: 'failed', url: 'http://h/x', enabled: false }); });
+  ok('a second item lands after the first, enabled: false written',
+     r.r === true && r.out === added + '        - event: failed\n          url: http://h/x\n          enabled: false\n',
+     JSON.stringify(r.out));
+  var two = r.out;
+  var back = Y.readWebhooks(Y.parse(two), 'a').items;
+  ok('both items read back, the second disabled',
+     back.length === 2 && back[0].event === 'installed' && back[0].enabled === true &&
+     back[1].event === 'failed' && back[1].url === 'http://h/x' && back[1].enabled === false);
+
+  // edit url / event, nothing else moves
+  r = wh(two, function (d) { return Y.setWebhook(d, 'a', 0, { url: 'http://new/y?z=1' }); });
+  ok('editing the address changes that one line only',
+     r.r === true && r.out === two.replace(HOOK, 'http://new/y?z=1'), JSON.stringify(r.out));
+  r = wh(two, function (d) { return Y.setWebhook(d, 'a', 0, { event: 'found' }); });
+  ok('editing the event changes that one line only',
+     r.out === two.replace('event: installed', 'event: found'), JSON.stringify(r.out));
+
+  // disable / re-enable
+  r = wh(added, function (d) { return Y.setWebhook(d, 'a', 0, { enabled: false }); });
+  ok('disabling adds enabled: false under the item',
+     r.r === true && r.out === added + '          enabled: false\n', JSON.stringify(r.out));
+  var off = r.out;
+  r = wh(off, function (d) { return Y.setWebhook(d, 'a', 0, { enabled: true }); });
+  ok('enabling again removes the key and gives the original back byte for byte',
+     r.r === true && r.out === added, JSON.stringify(r.out));
+  r = wh(two, function (d) { return Y.setWebhook(d, 'a', 1, { enabled: true }); });
+  ok('re-enabling the second item removes only its enabled line',
+     r.out === two.replace('          enabled: false\n', ''), JSON.stringify(r.out));
+
+  // remove: one of two, then the last takes the key with it
+  r = wh(two, function (d) { return Y.removeWebhook(d, 'a', 0); });
+  ok('removing the first of two leaves the second',
+     r.r === true && r.out === added.replace('installed', 'failed').replace(HOOK, 'http://h/x') +
+       '          enabled: false\n', JSON.stringify(r.out));
+  r = wh(added, function (d) { return Y.removeWebhook(d, 'a', 0); });
+  ok('removing the last item removes the webhooks key, comments kept',
+     r.r === true && r.out === svc, JSON.stringify(r.out));
+
+  // a comment above an item travels with it, and one above a sibling stays
+  var withNote = svc + '      webhooks:\n        # first\n        - event: installed\n          url: u1\n' +
+                 '        # second\n        - event: failed\n          url: u2\n';
+  r = wh(withNote, function (d) { return Y.removeWebhook(d, 'a', 0); });
+  ok('a comment above a removed item goes with it, the next one stays',
+     r.out === svc + '      webhooks:\n        # second\n        - event: failed\n          url: u2\n',
+     JSON.stringify(r.out));
+  r = wh(withNote, function (d) { return Y.setWebhook(d, 'a', 1, { url: 'u3' }); });
+  ok('editing leaves every comment in place', r.out === withNote.replace('u2', 'u3'), JSON.stringify(r.out));
+
+  // an end-of-line comment on the line being edited stays
+  var eol = svc + '      webhooks:\n        - event: installed\n          url: u1   # my receiver\n';
+  r = wh(eol, function (d) { return Y.setWebhook(d, 'a', 0, { url: 'u9' }); });
+  ok('a line comment after the address survives an edit',
+     r.out === eol.replace('u1', 'u9'), JSON.stringify(r.out));
+
+  // add to a service with no x-unraid at all, and undo it by removing
+  var bare = 'services:\n  a:\n    image: x\n';
+  r = wh(bare, function (d) { return Y.addWebhook(d, 'a', { event: 'stopped', url: 'http://h/s', enabled: true }); });
+  ok('a service with no x-unraid gets one, holding just the list',
+     r.r === true && r.out === bare + '    x-unraid:\n      webhooks:\n        - event: stopped\n          url: http://h/s\n',
+     JSON.stringify(r.out));
+  r = wh(r.out, function (d) { return Y.removeWebhook(d, 'a', 0); });
+  ok('...and removing that item takes the block it made away again',
+     r.out === bare, JSON.stringify(r.out));
+
+  // stack level
+  var stack = '# header\nname: demo\nx-unraid:\n  # description: x\n  author: me\nservices:\n  a:\n    image: x\n';
+  r = wh(stack, function (d) { return Y.addWebhook(d, '', { event: 'installed', url: 'http://h/all', enabled: true }); });
+  ok('a stack-wide webhook goes into the existing x-unraid block after its last key',
+     r.r === true && r.out === stack.replace('  author: me\n',
+       '  author: me\n  webhooks:\n    - event: installed\n      url: http://h/all\n'), JSON.stringify(r.out));
+  r = wh('services:\n  a:\n    image: x\n', function (d) { return Y.addWebhook(d, '', { event: 'failed', url: 'http://h/f', enabled: true }); });
+  ok('with no stack-level x-unraid, one is made ahead of services:',
+     r.r === true && r.out === 'x-unraid:\n  webhooks:\n    - event: failed\n      url: http://h/f\nservices:\n  a:\n    image: x\n',
+     JSON.stringify(r.out));
+  r = wh(r.out, function (d) { return Y.removeWebhook(d, '', 0); });
+  ok('...and removing it gives the file back', r.out === 'services:\n  a:\n    image: x\n', JSON.stringify(r.out));
+
+  // a list written with the dash level with its key
+  var flush = bare + '    x-unraid:\n      webhooks:\n      - event: installed\n        url: u1\n';
+  r = wh(flush, function (d) { return Y.addWebhook(d, 'a', { event: 'failed', url: 'u2', enabled: true }); });
+  ok('a list whose dashes sit level with its key keeps that layout',
+     r.out === flush + '      - event: failed\n        url: u2\n', JSON.stringify(r.out));
+
+  // refusals leave the file untouched
+  var flow = bare + '    x-unraid:\n      webhooks: []\n';
+  r = wh(flow, function (d) { return Y.addWebhook(d, 'a', { event: 'failed', url: 'u', enabled: true }); });
+  ok('a flow-style list is refused and left untouched', r.r === false && r.out === flow, JSON.stringify(r.out));
+  ok('...and read as unreadable', Y.readWebhooks(Y.parse(flow), 'a').unreadable === true);
+  r = wh(added, function (d) { return Y.setWebhook(d, 'a', 5, { url: 'u' }); });
+  ok('editing an item that is not there is refused', r.r === false && r.out === added);
+  r = wh(added, function (d) { return Y.addWebhook(d, 'a', { event: 'failed', url: 'a\nb', enabled: true }); });
+  ok('an address with a line break is refused', r.r === false && r.out === added);
+  r = wh(bare + '} not yaml {\n', function (d) { return Y.addWebhook(d, 'a', { event: 'failed', url: 'u', enabled: true }); });
+  ok('a file with an unread tail is refused', r.r === false);
+
+  // the null edit: an existing list round-trips through a no-op set
+  r = wh(two, function (d) { return Y.setWebhook(d, 'a', 0, { event: 'installed', url: HOOK, enabled: true }) &&
+                                    Y.setWebhook(d, 'a', 1, { event: 'failed', url: 'http://h/x', enabled: false }); });
+  ok('setting every item to what it already holds changes nothing', r.out === two, JSON.stringify(r.out));
+})();
+
 /* ---- result ------------------------------------------------------------- */
 
 check.done();

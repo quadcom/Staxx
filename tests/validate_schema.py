@@ -43,6 +43,22 @@ def service_doc(**service_meta):
 # is no second copy of a port or a variable to disagree with the first.
 NEGATIVE = [
     (
+        "webhook with an event only a server list can hold",
+        service_doc(webhooks=[{"event": "dockerdown", "url": "http://10.0.0.5/x"}]),
+    ),
+    (
+        "webhook without an address",
+        {"x-unraid": {"webhooks": [{"event": "installed"}]}},
+    ),
+    (
+        "webhook address that is not http or https",
+        service_doc(webhooks=[{"event": "failed", "url": "ftp://10.0.0.5/x"}]),
+    ),
+    (
+        "webhook with a key it does not have",
+        service_doc(webhooks=[{"event": "failed", "url": "http://10.0.0.5/x", "secret": "x"}]),
+    ),
+    (
         "stack version below 1",
         {"x-unraid": {"version": 0}},
     ),
@@ -367,6 +383,12 @@ NEGATIVE = [
 
 # (description, document) — each must PASS validation.
 POSITIVE = [
+    ("webhooks at both levels", {"x-unraid": {"webhooks": [
+        {"event": "installed", "url": "http://10.0.0.5:9123/staxx?reason=installed"},
+        {"event": "failed", "url": "https://example.org/hook", "enabled": False},
+    ]}, "services": {"app": {"image": "nginx", "x-unraid": {"webhooks": [
+        {"event": "restarted", "url": "http://10.0.0.5/x"},
+    ]}}}}),
     ("empty document", {}),
     ("no metadata at all", {"services": {"app": {"image": "nginx"}}}),
     ("stack metadata only", {"x-unraid": {"version": 1, "overview": "Free software media system."}}),

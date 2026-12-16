@@ -2463,6 +2463,14 @@ function staxx_update_check(string $scope, bool $force, bool $progress = false):
     if ($events !== []) staxx_notify_events($events);
   }
 
+  // Webhooks (PLAN_261) hear about every container with an update waiting,
+  // whatever its notify switches say.
+  if ($newlyFound > 0 && function_exists('staxx_webhook_dispatch') && function_exists('staxx_update_found_events')
+      && function_exists('staxx_update_settings')) {
+    staxx_webhook_dispatch(array_map('staxx_webhook_from_notify_event',
+      staxx_update_found_events($images, $refs, $stackFiles, staxx_update_settings(), true)));
+  }
+
   return $result;
 }
 

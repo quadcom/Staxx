@@ -33,6 +33,15 @@ Two links sit under the Data store box:
 
   ![The Is StaXX in your backup? dialog when the folder is not listed: the data store path in a box, a Copy the path button, an Open your backup settings button, and a line saying it is watching for the folder to appear](../images/guide/settings-backup-dialog.png)
 
+  The same window lists **App folders your backup skips**. These are folders your apps use that are
+  written with their drive's own path, such as `/mnt/cache/appdata/app`, where the backup plugin
+  only saves `/mnt/user/appdata/app`. Press **Fix and apply** to change the path in the stack's file
+  and restart the stack. The old version stays in the stack's history. When a folder is set outside
+  the compose file, the window says which value to change and where. A notice on the stack list
+  tells you when any are found.
+
+  ![The Is StaXX in your backup? dialog: the line Found in your backup plugin's list, then App folders your backup skips with three boxes: Media/jellyfin with two folders on /mnt/cache/appdata and the /mnt/user/appdata path each needs, and a Fix and apply button; Tools/photos with a sentence saying its folder comes from the stack's .env file and which value to change, and a line saying its share is spread over more than one drive; and old-notes, an app outside StaXX, with Change this folder in the app's own settings](../images/guide/settings-backup-skips.png)
+
 ## Copies on the flash drive
 
 | Setting | Choices | Default | What it does |
@@ -44,7 +53,7 @@ Two links sit under the Data store box:
 
 | Setting | Choices | Default | What it does |
 |---|---|---|---|
-| Scan stored images | — | — | Pressing **Scan stored images** shows a bar of **Docker's image storage**, split into **In use**, **Kept for rolling back**, **Clutter** and **Free**. Under the bar is the clutter, grouped by where it came from, with the space each image takes. Every image in the list starts ticked. Untick any you want to keep, then press the **Remove** button. The copies kept for rolling back sit under **Kept so you can roll back**; press it to open that list. If a container can no longer be read, its details appear at the top with a **Remove this broken container** button. It asks you to confirm, and leaves the container's data folder where it is. |
+| Scan stored images | — | — | Pressing **Scan stored images** shows a bar of **Docker's image storage**, split into **In use**, **Kept for rolling back**, **Clutter** and **Free**. Under the bar, **Build cache** shows how much room build cache takes, with a **Clear build cache** button. Below that is the clutter, grouped by where it came from, with the space each image takes. Every image in the list starts ticked. Untick any you want to keep, then press the **Remove** button. The copies kept for rolling back sit under **Kept so you can roll back**; press it to open that list. If a container can no longer be read, its details appear at the top with a **Remove this broken container** button. It asks you to confirm, and leaves the container's data folder where it is. |
 | Keep the images | Yes / No — remember the version numbers only | Yes | With this on, earlier versions stay on the server, so rolling back is instant. With it off, only their version numbers are kept, and rolling back downloads that version again, which only works while the source still has it. |
 | Warn when image storage is this full | 50 to 99% | 85% | When there is clutter to clear and Docker's image storage is this full, a notice appears on the stack list. |
 | Or when clutter is this old | 1 to 365 days | 30 days | When any clutter has gone unused for this many days, a notice appears on the stack list, however much space is free. |
@@ -53,15 +62,30 @@ Two links sit under the Data store box:
 
 Press **Scan stored images** to open the window.
 
-![The Scan stored images window: a notice about a container Docker cannot read, with its details and a Remove this broken container button; the Docker's image storage bar and its key; the clutter grouped under Left behind by updates, Left behind by rebuilds, Older versions and Not used by any stack, every row ticked with its size; Kept so you can roll back folded shut at the bottom; and the Remove 8 images button](../images/guide/settings-scan-images.png)
+![The Scan stored images window: a notice about a container Docker cannot read, with its details and a Remove this broken container button; the Docker's image storage bar and its key; the Build cache line with its Older than 7 days choice and Clear build cache button; the clutter grouped under Left behind by updates, Left behind by rebuilds, Older versions and Not used by any stack, every row ticked with its size; Kept so you can roll back folded shut at the bottom; and the Remove 8 images button](../images/guide/settings-scan-images.png)
 
-The bar at the top shows how Docker's image storage is used. The line under it says how much of it
-is clutter.
+The bar at the top shows how Docker's image storage is used. The line above the image list says how
+many images are clutter.
 
-![The storage bar: In use in solid grey, Kept for rolling back in blue stripes, Clutter in dotted amber and Free as a dashed outline, with a key giving each size, and the line 8 images, 1.8 GB, are clutter and can be removed](../images/guide/settings-scan-images-bar.png)
+#### Build cache
+
+The **Build cache** line under the bar shows how much room build cache takes, and how much a clear
+frees. Build cache counts as clutter in the bar and in the storage notice.
+
+![The storage bar: In use in solid grey, Kept for rolling back in blue stripes, Clutter in dotted amber and Free as a dashed outline, with a key giving each size; under it the line Build cache: 3.4 GB in 41 entries. Clearing frees 900.0 MB, with the Older than 7 days choice and the Clear build cache button; and the line 8 images, 1.8 GB, are clutter and can be removed](../images/guide/settings-scan-images-bar.png)
+
+1. Choose **Older than 7 days** or **All unused**.
+2. Press **Clear build cache**.
+
+When it finishes, the window says how much space was freed. StaXX also clears build cache older than
+7 days by itself every Sunday morning.
+
+#### Removing images
 
 Untick any image you want to keep, then press the **Remove** button at the foot of the window. Press
 **Kept so you can roll back** to see the copies kept for rolling back.
+
+#### Broken containers
 
 If a container can no longer be read, its details appear at the top of the window: when it was set
 up, whether it ever ran, its image, its data folder, its network address and its limits. Press

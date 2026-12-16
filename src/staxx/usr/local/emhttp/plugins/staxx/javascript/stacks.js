@@ -596,7 +596,8 @@
     // keyed on its data-hash rather than cleared the moment the block
     // itself next renders absent.
     var stickyBlocks = scaffold.querySelectorAll(
-      '.staxx-notice[data-notice-kind]:not(.staxx-notice--card):not(#staxx-storage-alert-notice)'
+      '.staxx-notice[data-notice-kind]:not(.staxx-notice--card):not(#staxx-storage-alert-notice)' +
+      ':not(#staxx-backup-skips-notice)'
     );
     for (var sb = 0; sb < stickyBlocks.length; sb++) {
       (function (block) {
@@ -626,9 +627,11 @@
     // dismissal only ever silences the clutter set that earned it — a
     // later scan with a different hash gets a fresh id and shows again,
     // exactly the "returns only when the clutter set changes" rule this
-    // was built to.
-    var storageAlertBlock = document.getElementById('staxx-storage-alert-notice');
-    if (storageAlertBlock) {
+    // was built to. PLAN_260's backup-skips notice is dismissed the same way,
+    // returning only when the list of skipped folders changes.
+    ['staxx-storage-alert-notice', 'staxx-backup-skips-notice'].forEach(function (blockId) {
+      var storageAlertBlock = document.getElementById(blockId);
+      if (!storageAlertBlock) return;
       var saButtons = storageAlertBlock.querySelectorAll('button');
       var saAction = null;
       if (saButtons.length) {
@@ -645,10 +648,10 @@
       var saText = saTextClone.textContent.replace(/\s+/g, ' ').trim();
       storageAlertBlock.hidden = true;
       notices.add({
-        id: 'storage-alert-' + (storageAlertBlock.dataset.hash || ''),
+        id: blockId.replace(/^staxx-|-notice$/g, '') + '-' + (storageAlertBlock.dataset.hash || ''),
         kind: 'warn', text: saText, action: saAction, sticky: false
       });
-    }
+    });
   }
 
   // notices.add() above only paints when there is something sticky to add —
@@ -5738,6 +5741,423 @@
   }
 
   /* =====================================================================
+   * PLAN_261 — Webhooks. One line per webhook (on/off tick, event, address,
+   * last-call mark, test, remove), a Secret line on top of each block, and
+   * "+ Add a webhook" under it. The same lines draw in two places: the stack
+   * editor, where each line is one item of an x-unraid.webhooks list written
+   * through the compose model and saved with the file, and Settings →
+   * Integrations, where the server-wide list lives in memory and is saved by
+   * webhook-server-save when Settings saves. A small "ctx" object per block
+   * hides which of the two it is, so one set of builders and handlers serves
+   * both. Secrets and test calls go to the server at once, never through the
+   * file: a secret is never written into a compose file.
+   * ===================================================================== */
+
+  var WH_EVENT_GROUPS = [
+    ['Updates', [['installed', 'Installed'], ['failed', 'Failed'], ['found', 'Found'], ['pinned', 'Pinned']]],
+    ['App', [['stopped', 'Stopped'], ['started', 'Started'], ['restarted', 'Restarted'],
+             ['recreated', 'Recreated'], ['unhealthy', 'Unhealthy'], ['healthy', 'Healthy again'],
+             ['restarting', 'Stuck restarting']]]
+  ];
+  var WH_SERVER_GROUPS = [
+    ['Server', [['dockerdown', 'Docker stopped'], ['dockerback', 'Docker back'], ['cleanup', 'Storage clutter']]]
+  ];
+  var WH_SERVER_KEY = '*server*';
+
+  // What webhook-state last said for the open stack: which blocks have a
+  // secret, and the recent calls. whRevealed holds a freshly made secret for
+  // its block only until the editor closes (openEditor() empties it).
+  var whState    = { secrets: {}, log: [], loaded: false };
+  var whRevealed = {};
+  var whServer   = { items: [], secret: false, log: [], loaded: false, openJson: '[]' };
+
+  function whEventOptionsHtml(groups, current) {
+    var seen = false;
+    var html = groups.map(function (g) {
+      return '<optgroup label="' + esc(g[0]) + '">' + g[1].map(function (e) {
+        if (e[0] === current) seen = true;
+        return '<option value="' + esc(e[0]) + '"' + (e[0] === current ? ' selected' : '') + '>' + esc(e[1]) + '</option>';
+      }).join('') + '</optgroup>';
+    }).join('');
+    // An event the form has no word for (hand-written) is shown as it stands,
+    // never swapped for another one.
+    if (current && !seen) html = '<option value="' + esc(current) + '" selected>' + esc(current) + '</option>' + html;
+    return html;
+  }
+
+  // A log time arrives as an epoch (seconds or milliseconds) or a date text.
+  function whTimeMs(t) {
+    if (typeof t === 'number') return t < 1e12 ? t * 1000 : t;
+    var s = String(t == null ? '' : t);
+    return /^\d+$/.test(s) ? whTimeMs(Number(s)) : Date.parse(s);
+  }
+  function whWhen(t) {
+    var ms = whTimeMs(t);
+    if (isNaN(ms)) return String(t || '');
+    var d = new Date(ms);
+    var mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+    return d.getDate() + ' ' + mon + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
+  // The mark for one line: the latest logged call for the same event and
+  // address (and, for a one-service block, the same service).
+  function whMarkFor(ctx, item) {
+    var best = null, bestT = 0;
+    (ctx.log() || []).forEach(function (e) {
+      if (!e || e.event !== item.event || e.url !== item.url) return;
+      if (ctx.svc !== '' && !ctx.server && e.service !== ctx.svc) return;
+      var t = whTimeMs(e.time);
+      if (isNaN(t)) t = best ? bestT : 0;           // undated: the later one in the list wins
+      if (!best || t >= bestT) { best = e; bestT = t; }
+    });
+    if (!best) return { cls: '', glyph: '', title: '' };
+    var when = whWhen(best.time);
+    return best.ok
+      ? { cls: ' is-ok', glyph: '✓', title: 'Last call ' + when + ', answered ' + (best.status || 'OK') + '.' }
+      : { cls: ' is-warn', glyph: '⚠', title: best.message || ('Last call ' + when + ' failed.') };
+  }
+
+  function whTickHtml(on) {
+    return '<label class="staxx-tickopt staxx-flagopt"><input type="checkbox" data-whtick aria-label="Enabled" title="Enabled"' +
+           (on ? ' checked' : '') + '>' +
+           '<svg class="staxx-tickmark staxx-tickmark--tick" viewBox="0 0 16 16" aria-hidden="true">' +
+           '<path d="M2.5 8.6 L6.2 12.3 L13.5 3.7"></path></svg>' +
+           '<svg class="staxx-tickmark staxx-tickmark--cross" viewBox="0 0 16 16" aria-hidden="true">' +
+           '<path d="M4 4 L12 12 M12 4 L4 12"></path></svg>' +
+           '<span class="staxx-tickword"></span></label>';
+  }
+
+  function whRowHtml(ctx, item, i) {
+    if (item.unreadable) {
+      return '<div class="staxx-wh-row" data-whrow="' + i + '"><p class="staxx-wh-unreadable">This webhook is written in a ' +
+             'way the form cannot edit. Change it in the Compose view.</p></div>';
+    }
+    var on = item.enabled !== false, mk = whMarkFor(ctx, item);
+    return '<div class="staxx-wh-row' + (on ? '' : ' staxx-wh-row--off') + '" data-whrow="' + i + '">' +
+      whTickHtml(on) +
+      '<select class="staxx-input staxx-wh-ctl" data-whevent aria-label="Event">' + whEventOptionsHtml(ctx.groups, item.event) + '</select>' +
+      '<input type="text" class="staxx-input staxx-wh-ctl" data-whurl aria-label="Address" placeholder="http://…" spellcheck="false"' +
+        NOFILL + ' value="' + esc(item.url) + '">' +
+      '<span class="staxx-wh-status' + mk.cls + '" data-whstatus' + (mk.title ? ' title="' + esc(mk.title) + '"' : '') + '>' + mk.glyph + '</span>' +
+      '<button type="button" class="staxx-btn staxx-wh-icobtn" data-whact="test" title="Send a test call" aria-label="Send a test call">' +
+        '<i class="fa fa-paper-plane" aria-hidden="true"></i></button>' +
+      '<button type="button" class="staxx-btn staxx-wh-icobtn" data-whact="rmrow" title="Remove" aria-label="Remove">' +
+        '<i class="fa fa-times" aria-hidden="true"></i></button>' +
+      '</div>';
+  }
+
+  function whSecretHtml(ctx) {
+    var label = '<span class="staxx-upd-label">Secret</span>';
+    var btn = function (act, text) {
+      return '<button type="button" class="staxx-btn staxx-btn--small" data-whact="' + act + '">' + text + '</button>';
+    };
+    var inner;
+    if (!ctx.saved()) {
+      inner = '<span class="staxx-wh-note">Save the stack first.</span>';
+    } else if (whRevealed[ctx.key]) {
+      inner = '<div class="staxx-wh-reveal"><input type="text" class="staxx-input" readonly aria-label="Secret" value="' +
+              esc(whRevealed[ctx.key]) + '">' + btn('copy', 'Copy') + btn('rmsecret', 'Remove') + '</div>' +
+              '<p class="staxx-wh-note staxx-wh-note--full">Copy it into your receiver now. It is shown only until the editor closes.</p>';
+    } else if (ctx.secretSet() === null) {
+      inner = '<span class="staxx-wh-note">Checking…</span>';
+    } else if (ctx.secretSet()) {
+      inner = '<span class="staxx-wh-mask">********</span>' + btn('replace', 'Replace') + btn('rmsecret', 'Remove');
+    } else {
+      inner = btn('make', 'Make a secret');
+    }
+    return '<div class="staxx-wh-secret" data-whsecret>' + label + inner + '</div>';
+  }
+
+  function whInnerHtml(ctx) {
+    var read = ctx.read();
+    var rows = read.items.map(function (it, i) { return whRowHtml(ctx, it, i); }).join('');
+    return whSecretHtml(ctx) +
+      '<div class="staxx-wh-rows" data-whrows>' + rows + '</div>' +
+      (read.unreadable
+        ? '<p class="staxx-wh-hint">The webhooks here are written in a way the form cannot edit. Change them in the Compose view.</p>'
+        : '<p class="staxx-wh-hint"' + (read.items.length ? ' hidden' : '') + '>' + esc(ctx.emptyText) + '</p>' +
+          '<div class="staxx-wh-addwrap"><button type="button" class="staxx-add" data-whact="add">' +
+          '<i class="fa fa-plus" aria-hidden="true"></i> Add a webhook</button></div>');
+  }
+
+  // The editor's block for one service ('' = the stack-wide one). `doc` is the
+  // document being drawn, so a render never depends on which form is live.
+  function whEditorCtx(svc, doc) {
+    return {
+      server: false, svc: svc, key: svc, groups: WH_EVENT_GROUPS,
+      emptyText: svc === '' ? 'No webhooks for the whole stack.' : 'No webhooks for this service.',
+      read: function () { return YAML.readWebhooks(doc || MODEL.doc, svc); },
+      saved: function () { return !!openedName; },
+      secretSet: function () { return whState.loaded ? !!whState.secrets[svc] : null; },
+      setSecret: function (b) { whState.secrets[svc] = b; },
+      log: function () { return whState.log; },
+      pushLog: function (e) { whState.log.push(e); },
+      names: function () { return { name: openedName, service: svc }; },
+      fail: function (msg) { showError(msg); },
+      // Each write is one undoable step, then the form is brought into line
+      // without a redraw (quietEdit), the way every other form edit does.
+      write: function (what, op) {
+        if (!MODEL || sanitised || fileOpen !== null) return false;
+        var r = undoableEdit(what, op,
+          'That webhook could not be written as it stands — edit the list in the Compose view.');
+        if (!r) return false;
+        quietEdit();
+        return true;
+      },
+      add: function () {
+        return this.write('adding a webhook', function () {
+          return YAML.addWebhook(MODEL.doc, svc, { event: 'installed', url: '', enabled: true });
+        });
+      },
+      set: function (i, patch) {
+        return this.write('changing a webhook', function () { return YAML.setWebhook(MODEL.doc, svc, i, patch); });
+      },
+      remove: function (i) {
+        return this.write('removing a webhook', function () { return YAML.removeWebhook(MODEL.doc, svc, i); });
+      }
+    };
+  }
+
+  // Settings' server-wide block: the list lives in whServer until Save.
+  function whServerCtx() {
+    return {
+      server: true, svc: WH_SERVER_KEY, key: WH_SERVER_KEY, groups: WH_SERVER_GROUPS,
+      emptyText: 'No webhooks for the server yet.',
+      read: function () { return { items: whServer.items, unreadable: false }; },
+      saved: function () { return true; },
+      secretSet: function () { return whServer.loaded ? whServer.secret : null; },
+      setSecret: function (b) { whServer.secret = b; },
+      log: function () { return whServer.log; },
+      pushLog: function (e) { whServer.log.push(e); },
+      names: function () { return { name: WH_SERVER_KEY, service: WH_SERVER_KEY }; },
+      fail: function (msg) {
+        settingsMsg.textContent = msg;
+        settingsMsg.classList.add('staxx-settings-msg--bad');
+      },
+      add: function () {
+        whServer.items.push({ event: 'dockerdown', url: '', enabled: true, unreadable: false });
+        settingsUpdateDirty();
+        return true;
+      },
+      set: function (i, patch) {
+        var it = whServer.items[i];
+        if (!it) return false;
+        Object.keys(patch).forEach(function (k) { it[k] = patch[k]; });
+        settingsUpdateDirty();
+        return true;
+      },
+      remove: function (i) {
+        if (!whServer.items[i]) return false;
+        whServer.items.splice(i, 1);
+        settingsUpdateDirty();
+        return true;
+      }
+    };
+  }
+
+  function whGroupCtx(g) {
+    return g.dataset.whserver ? whServerCtx() : whEditorCtx(g.dataset.whsvc);
+  }
+
+  function whEditorGroupHtml(svc, doc) {
+    var head = svc === '' ? { key: 'webhooks-stack', heading: 'All services in this stack' }
+                          : { key: 'webhooks', heading: 'Webhooks' };
+    var collapsed = isGroupCollapsed(head.key);
+    return '<div class="staxx-formgroup staxx-formgroup--webhooks" data-group="' + head.key + '" data-whgroup="1"' +
+             ' data-whsvc="' + esc(svc) + '">' +
+             groupHeadHtml(head, svc, null, collapsed) +
+             groupBodyOpenHtml(svc, head.key, collapsed) +
+               (svc === '' ? '<p class="staxx-wh-group-note">Webhooks here fire for every service in the stack, ' +
+                             'on top of any a service has of its own.</p>' : '') +
+               '<div data-whinner>' + whInnerHtml(whEditorCtx(svc, doc)) + '</div>' +
+             '</div>' +
+           '</div>';
+  }
+
+  function whRepaint(g) {
+    var inner = g.querySelector('[data-whinner]');
+    if (inner) inner.innerHTML = whInnerHtml(whGroupCtx(g));
+  }
+  // Every block on screen, once an answer lands. A box being typed in is left
+  // alone: repainting would take the caret away.
+  function whRepaintAll() {
+    var live = document.activeElement;
+    document.querySelectorAll('[data-whgroup]').forEach(function (g) {
+      if (live && g.contains(live) && live.matches('input[type=text]:not([readonly])')) return;
+      if (g.dataset.whserver || MODEL) whRepaint(g);
+    });
+  }
+
+  function loadWebhookState() {
+    whState = { secrets: {}, log: [], loaded: false };
+    if (!openedName) return;
+    var asked = openedName;
+    call('webhook-state', { name: asked }).then(function (r) {
+      if (asked !== openedName || !r || !r.ok) return;
+      whState = { secrets: r.secrets || {}, log: r.log || [], loaded: true };
+      whRepaintAll();
+    });
+  }
+
+  function whPaintMark(row, ctx, i) {
+    var item = ctx.read().items[i], st = row.querySelector('[data-whstatus]');
+    if (!item || !st) return;
+    var mk = whMarkFor(ctx, item);
+    st.className = 'staxx-wh-status' + mk.cls;
+    st.textContent = mk.glyph;
+    if (mk.title) st.title = mk.title; else st.removeAttribute('title');
+  }
+
+  function whTest(ctx, row, i) {
+    var item = ctx.read().items[i], st = row.querySelector('[data-whstatus]');
+    if (!item || !st) return;
+    function show(good, text) {
+      st.className = 'staxx-wh-status ' + (good ? 'is-ok' : 'is-warn');
+      st.textContent = good ? '✓' : '⚠';
+      st.title = text;
+    }
+    if (!ctx.saved()) { show(false, 'Save the stack first.'); return; }
+    var url = row.querySelector('[data-whurl]').value.trim();
+    if (!/^https?:\/\/\S+/i.test(url)) { show(false, 'Give an address starting with http:// or https:// first.'); return; }
+    st.className = 'staxx-wh-status';
+    st.textContent = '…';
+    st.removeAttribute('title');
+    var n = ctx.names();
+    call('webhook-test', { name: n.name, service: n.service, url: url }, 25000).then(function (r) {
+      var good = !!(r && r.ok);
+      var text = good ? 'Test sent. Your receiver answered ' + (r.status || 'OK') + '.'
+                      : ((r && (r.message || r.error)) || 'The test call failed.');
+      ctx.pushLog({ service: ctx.server ? '' : ctx.svc, url: url, event: item.event,
+                    time: Math.floor(Date.now() / 1000), ok: good, status: r && r.status, message: text });
+      if (row.isConnected) show(good, text);
+    });
+  }
+
+  function whMakeSecret(ctx, g) {
+    var n = ctx.names();
+    call('webhook-secret', { name: n.name, service: n.service, op: 'make' }).then(function (r) {
+      if (r && r.ok && r.secret) {
+        whRevealed[ctx.key] = r.secret;
+        ctx.setSecret(true);
+        whRepaint(g);
+      } else {
+        ctx.fail((r && r.error) || 'The secret could not be made.');
+      }
+    });
+  }
+
+  function whRemoveSecret(ctx, g) {
+    askConfirm({
+      title: 'Remove the secret?',
+      bodyHtml: '<p>Calls from this block will no longer be signed, so a receiver that checks the signature will ' +
+                'refuse them. You can make a new secret at any time.</p>',
+      goLabel: 'Remove the secret'
+    }).then(function (go) {
+      closeConfirm();
+      if (!go) return;
+      var n = ctx.names();
+      call('webhook-secret', { name: n.name, service: n.service, op: 'remove' }).then(function (r) {
+        if (r && r.ok) {
+          delete whRevealed[ctx.key];
+          ctx.setSecret(false);
+          whRepaint(g);
+        } else {
+          ctx.fail((r && r.error) || 'The secret could not be removed.');
+        }
+      });
+    });
+  }
+
+  function whOnClick(event) {
+    var btn = event.target.closest('[data-whact]');
+    var g = btn && btn.closest('[data-whgroup]');
+    if (!g) return;
+    event.preventDefault();
+    var ctx = whGroupCtx(g), act = btn.dataset.whact;
+    var row = btn.closest('[data-whrow]');
+    var i = row ? row.dataset.whrow | 0 : -1;
+    if (act === 'add') { if (ctx.add()) whRepaint(g); }
+    else if (act === 'rmrow') { if (ctx.remove(i)) whRepaint(g); }
+    else if (act === 'test') whTest(ctx, row, i);
+    else if (act === 'make' || act === 'replace') whMakeSecret(ctx, g);
+    else if (act === 'rmsecret') whRemoveSecret(ctx, g);
+    else if (act === 'copy') {
+      var box = g.querySelector('.staxx-wh-reveal .staxx-input');
+      if (!box) return;
+      box.select();
+      try { navigator.clipboard.writeText(box.value); } catch (e) { document.execCommand('copy'); }
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+    }
+  }
+
+  function whOnChange(event) {
+    var el = event.target;
+    if (!el.dataset) return;
+    var isUrl = el.dataset.whurl !== undefined, isEv = el.dataset.whevent !== undefined,
+        isTick = el.dataset.whtick !== undefined;
+    var g = (isUrl || isEv || isTick) ? el.closest('[data-whgroup]') : null;
+    var row = g ? el.closest('[data-whrow]') : null;
+    if (!row) return;
+    var ctx = whGroupCtx(g), i = row.dataset.whrow | 0;
+    var patch = isUrl ? { url: el.value.trim() } : isEv ? { event: el.value } : { enabled: el.checked };
+    // A refused write puts the line back to what the file holds.
+    if (!ctx.set(i, patch)) { whRepaint(g); return; }
+    if (isTick) row.classList.toggle('staxx-wh-row--off', !el.checked);
+    whPaintMark(row, ctx, i);
+  }
+
+  formHost.addEventListener('click', whOnClick);
+  formHost.addEventListener('change', whOnChange);
+  if (settingsBody) {
+    settingsBody.addEventListener('click', whOnClick);
+    settingsBody.addEventListener('change', whOnChange);
+  }
+
+  // Settings → Integrations: the server-wide block. Drawn empty ("Looking…")
+  // with the tab, filled once webhook-server-get answers.
+  function whServerBlockHtml() {
+    return '<div class="staxx-field" data-key="webhooks-server">' +
+             '<span>Webhooks</span>' +
+             '<span class="staxx-hint">Call an address when something happens to the server itself: Docker stops or ' +
+             'comes back, or stored images pile up. A webhook for one stack or app is set in that stack’s editor.</span>' +
+             '<div data-whgroup="1" data-whserver="1"><div data-whinner><p class="staxx-wh-hint">Looking…</p></div></div>' +
+           '</div>';
+  }
+
+  function loadWebhookServer() {
+    whServer = { items: [], secret: false, log: [], loaded: false, openJson: '[]' };
+    delete whRevealed[WH_SERVER_KEY];
+    call('webhook-server-get', {}).then(function (r) {
+      var g = document.querySelector('[data-whserver]');
+      if (!g) return;
+      if (!r || !r.ok) {
+        g.querySelector('[data-whinner]').innerHTML = '<p class="staxx-wh-hint">' +
+          esc((r && r.error) || 'The server webhooks could not be read.') + '</p>';
+        return;
+      }
+      whServer.items = (r.webhooks || []).map(function (w) {
+        return { event: String(w.event || ''), url: String(w.url || ''), enabled: w.enabled !== false, unreadable: false };
+      });
+      whServer.secret = !!r.secret;
+      whServer.log = r.log || [];
+      whServer.loaded = true;
+      whServer.openJson = whServerJson();
+      whRepaint(g);
+    });
+  }
+
+  // What webhook-server-save is sent, and what "changed" is measured against.
+  function whServerJson() {
+    return JSON.stringify(whServer.items.map(function (it) {
+      return { event: it.event, url: it.url, enabled: it.enabled !== false };
+    }));
+  }
+  function whServerDirty() {
+    return whServer.loaded && whServerJson() !== whServer.openJson;
+  }
+
+  /* =====================================================================
    * PLAN_188 part D — the editor's own Pinned choice, and releasing one
    * from here. Both are reached only from the "When" row's own radios
    * (formHost's 'change' handler below); neither is a bulk-panel or row-
@@ -7193,6 +7613,8 @@
       out.push('</div>');
       out.push('</div>');
     }
+    // PLAN_261 — stack-wide webhooks belong to the stack, so they sit in its section (Adrian, 2026-12-11).
+    out.push(whEditorGroupHtml('', form.doc));
     out.push('</details>');
     out.push('</section>');
     return out.join('');
@@ -7308,6 +7730,8 @@
     }
 
     var gaps = requiredGaps();
+    // PLAN_261 — the stack-wide Webhooks block sits ahead of the first
+    // service-shaped section, as a sibling of it.
     var out = [stackSectionHtml(form, gaps)];
     for (var s = 0; s < form.services.length; s++) {
       var svc = form.services[s];
@@ -7377,6 +7801,7 @@
           if (grp.key === 'updates') {
             var updCollapsed = isGroupCollapsed('updates') && !rowsHaveGap(rows, gaps);
             out.push(updatesFieldsetHtml(svc, rows, form.fields, grp, updCollapsed));
+            out.push(whEditorGroupHtml(svc.name, form.doc));   // PLAN_261 — right after Updates
             continue;
           }
           // PLAN_176 B3b — Proxy and DNS, a switchable section like any
@@ -18290,6 +18715,10 @@
     exposeCheckCache  = null;
     exposeWhereLoaded = false;
     exposeWhere       = null;
+    // PLAN_261 — a secret shown once belongs to the editor session that made
+    // it; the state is asked for again below, once the form exists.
+    whRevealed = {};
+    whState = { secrets: {}, log: [], loaded: false };
     reparse();
 
     // PLAN_176 B5 — what the editor's own save() compares against once it
@@ -18311,6 +18740,7 @@
     loadExposeStatus();
     loadExposeCheck();
     loadExposeWhere();
+    loadWebhookState();
 
     // Ask what hardware this server has, so device rows can be named after it
     // rather than showing a bare path. Not waited for — the form is usable at
@@ -24507,12 +24937,19 @@
   // pulling would find nothing new. The server records the base it is
   // building against before it starts, so the row stops asking for a rebuild
   // it has just been given.
+  // A build leaves cache behind that no list shows; said once after a
+  // successful rebuild so the weekly clear and the manual route are findable.
+  var REBUILD_CACHE_NOTE = 'Building left cached files behind. StaXX clears ones older than a week every Sunday, or clear them now in Settings → Storage → Scan stored images.';
+
   function rebuildService(name, service, label) {
     var rows = containerRows(name, service);
     startRowJob({
       rows: rows, verb: 'rebuild', action: 'update-rebuild', fields: { name: name, service: service },
       failTitle: 'Could not rebuild ' + label,
-      after: function () { refreshUpdates(name, service); refreshStateSoon(); }
+      after: function (job) {
+        if (manageInst && job && job.exit === 0) manageInst.note(REBUILD_CACHE_NOTE);
+        refreshUpdates(name, service); refreshStateSoon();
+      }
     });
   }
 
@@ -25910,6 +26347,13 @@
   // is about the store right now, not a stale entry left by a move.
   var backupPartialReviewBtn = document.getElementById('staxx-backup-partial-review');
   if (backupPartialReviewBtn) backupPartialReviewBtn.addEventListener('click', function () {
+    openBackupDialog('');
+  });
+
+  // PLAN_260 — the notice about app folders the backup skips opens the same
+  // window; its second section lists them.
+  var backupSkipsReviewBtn = document.getElementById('staxx-backup-skips-review');
+  if (backupSkipsReviewBtn) backupSkipsReviewBtn.addEventListener('click', function () {
     openBackupDialog('');
   });
 
@@ -28080,6 +28524,7 @@
       if (manageInst) {
         var ok = job && job.exit === 0;
         manageInst.note(ok ? label + ' finished.' : label + ' finished — exit ' + (job ? job.exit : '?') + '.');
+        if (ok && verb === 'rebuild') manageInst.note(REBUILD_CACHE_NOTE);
       }
       afterRun(verb, name, service)(job);
     }, service);
@@ -30945,6 +31390,7 @@
 
   function settingsDirty() {
     if (!settingsOpenValues) return false;
+    if (whServerDirty()) return true;
     return SETTINGS_ROWS.some(function (row) {
       if (row.control === 'readout' || row.control === 'action' || row.control === 'inert') return false;   // nothing to save, so never dirty
       return settingsControlValue(row) !== settingsOpenValues[row.key];
@@ -31480,6 +31926,8 @@
               '<ul class="staxx-confirm-list" id="staxx-archive-files"></ul>' +
             '</div>';
         }
+        // PLAN_261 — the server-wide webhooks, last on the Integrations tab.
+        if (tab === 'registries') rowsHtml += whServerBlockHtml();
         return '<div class="staxx-settings-pane" data-pane="' + tab + '">' + rowsHtml + '</div>';
       }).join('');
       settingsSave.disabled = true;
@@ -31506,6 +31954,7 @@
         if (focusId) first.scrollIntoView({ block: 'center' });
       }
       loadArchiveList();
+      loadWebhookServer();
       loadCryptState();
       loadSpendReadout();
       settingsLockTakeover();
@@ -31552,7 +32001,17 @@
     settingsMsg.classList.remove('staxx-settings-msg--bad');
     settingsMsg.textContent = 'Saving…';
 
-    call('settings-save', fields).then(function (res) {
+    // PLAN_261 — the server-wide webhooks are saved first; a refusal (a bad
+    // address, say) stops here and leaves the other settings unsaved too, so
+    // one Save is never half applied.
+    var whSaved = whServerDirty()
+      ? call('webhook-server-save', { webhooks: whServerJson() })
+      : Promise.resolve({ ok: true });
+    whSaved.then(function (wres) {
+      if (!wres || !wres.ok) return { ok: false, error: (wres && wres.error) || 'The server webhooks could not be saved.' };
+      whServer.openJson = whServerJson();
+      return call('settings-save', fields);
+    }).then(function (res) {
       settingsBusy = false;
       settingsCancel.disabled = false;
 
@@ -32117,6 +32576,104 @@
    * destination that may not even be reachable from here.
    */
   function backupRender(res, oldPath) {
+    backupRenderStore(res, oldPath);
+    backupSkipsDraw();
+  }
+
+  /* PLAN_260 — "App folders your backup skips". The store check above
+   * rewrites backupBody wholesale on every poll, so this section keeps its
+   * state out here and is drawn again after each of those rewrites. It is
+   * fetched on open and after a fix, never polled. */
+  var backupSkips    = null;   // null = nothing to show; 'loading'; or the server's list
+  var backupSkipBusy = {};     // group key -> true while its fix runs
+  var backupSkipErr  = {};     // group key -> error sentence
+  var backupSkipDone = [];     // { name, lines[] } for fixes made while the window is open
+
+  function backupSkipsLoad() {
+    backupSkips = 'loading';
+    backupSkipsDraw();
+    call('backup-skips', { refresh: '1' }, 60000).then(function (res) {
+      backupSkips = (res && res.ok && res.skips && res.skips.length) ? res.skips : null;
+      backupSkipBusy = {};
+      backupSkipsDraw();
+    });
+  }
+
+  function backupSkipsHtml() {
+    if (backupSkips === 'loading') {
+      return '<h4>App folders your backup skips</h4><p class="staxx-hint" data-backup-skips="1">Checking app folders…</p>';
+    }
+    var groups = [], byKey = {};
+    (backupSkips || []).forEach(function (it) {
+      var key = it.stack ? 's:' + it.stack : 'c:' + it.container;
+      if (!byKey[key]) { byKey[key] = { key: key, stack: it.stack, name: it.stack || it.container, items: [] }; groups.push(byKey[key]); }
+      byKey[key].items.push(it);
+    });
+    if (!groups.length && !backupSkipDone.length) return '';
+    var h = '<h4>App folders your backup skips</h4>';
+    backupSkipDone.forEach(function (d) {
+      h += '<div class="staxx-backup-skip"><p class="staxx-backup-skip-name">' + esc(d.name) + '</p>' +
+        d.lines.map(function (l) { return '<p class="staxx-hint">' + esc(l) + '</p>'; }).join('') + '</div>';
+    });
+    groups.forEach(function (g) {
+      var fixable = !!g.stack && g.items.every(function (it) { return it.fixable; });
+      h += '<div class="staxx-backup-skip"><p class="staxx-backup-skip-name">' + esc(g.name) + '</p>';
+      g.items.forEach(function (it) {
+        h += '<p class="staxx-backup-skip-path">' + esc(it.source) + '<br>needs ' + esc(it.suggest) + '</p>';
+        if (!fixable) {
+          h += '<p class="staxx-hint">' + esc(g.stack ? it.note : 'Change this folder in the app\'s own settings.') + '</p>';
+        }
+      });
+      if (g.items.some(function (it) { return it.slow; })) {
+        h += '<p class="staxx-hint">This folder\'s share is spread over more than one drive, so the new path ' +
+          'goes through Unraid\'s shared folders and can be slower for databases.</p>';
+      }
+      if (fixable) {
+        h += '<div class="staxx-buttons staxx-buttons--inline"><button type="button" class="staxx-btn staxx-btn--primary" ' +
+          'data-backup-fix="' + esc(g.stack) + '"' + (backupSkipBusy[g.key] ? ' disabled' : '') + '>Fix and apply</button></div>';
+      }
+      if (backupSkipErr[g.key]) h += '<p class="staxx-notice staxx-notice--bad"><span>' + esc(backupSkipErr[g.key]) + '</span></p>';
+      h += '</div>';
+    });
+    return h;
+  }
+
+  // Draws the section at the end of the body, keeping the window's scroll.
+  function backupSkipsDraw() {
+    if (!backupModal || !backupModal.open) return;
+    var top = backupBody.scrollTop;
+    var old = backupBody.querySelector('.staxx-backup-skips');
+    if (old) old.remove();
+    var html = backupSkipsHtml();
+    if (html) backupBody.insertAdjacentHTML('beforeend', '<div class="staxx-backup-skips">' + html + '</div>');
+    backupBody.scrollTop = top;
+  }
+
+  function backupSkipFix(stack) {
+    var key = 's:' + stack;
+    backupSkipBusy[key] = true;
+    delete backupSkipErr[key];
+    backupSkipsDraw();
+    call('backup-fix-paths', { name: stack }, 60000).then(function (res) {
+      if (!res || !res.ok) {
+        backupSkipBusy[key] = false;
+        backupSkipErr[key] = (res && res.error) || 'Could not change the folders.';
+        backupSkipsDraw();
+        return;
+      }
+      var lines = (res.changed || []).map(function (p) {
+        return 'Changed ' + p[0] + ' to ' + p[1] + ' in the compose file.';
+      });
+      lines.push('Undo it from the stack\'s history.');
+      backupSkipDone.push({ name: stack, lines: lines });
+      backupSkipsDraw();
+      // Same hand-off as netFailGo(): up goes through run() so the usual
+      // guards still apply. The list is re-read once it finishes.
+      run(stack, 'up', backupSkipsLoad);
+    });
+  }
+
+  function backupRenderStore(res, oldPath) {
     var cov = res.coverage;
     if (!cov) {
       backupBody.innerHTML = '<p class="staxx-hint">Your backup plugin\'s settings could not be ' +
@@ -32178,11 +32735,15 @@
     backupBody.innerHTML = '<p class="staxx-hint">Checking…</p>';
     if (!backupModal.open) backupModal.showModal();
     backupStopWatch();
+    backupSkipBusy = {}; backupSkipErr = {}; backupSkipDone = [];
     backupPoll(backupLastOld, Date.now() + 300000);
+    backupSkipsLoad();
   }
 
   if (backupModal) {
     backupBody.addEventListener('click', function (event) {
+      var fix = event.target.closest('[data-backup-fix]');
+      if (fix) { if (!fix.disabled) backupSkipFix(fix.getAttribute('data-backup-fix')); return; }
       if (!event.target.closest('[data-backup-copy]')) return;
       var pre = document.getElementById('staxx-backup-paths');
       copyText(pre ? pre.textContent : '', function (m) { backupMsg.textContent = m; });
@@ -32330,6 +32891,10 @@
     if (!storage) return '';
     var total = storage.total || 0, free = storage.free || 0;
     var kept = totals.keptBytes || 0, removable = totals.removableBytes || 0;
+    // Unused build cache is clutter too, and the storage alert already counts
+    // it; leaving it out would draw it as "in use" and contradict the alert.
+    var bc = imagesData && imagesData.buildCache;
+    if (bc && bc.ok) removable += bc.freeable || 0;
     var inUse = Math.max(0, total - free - kept - removable);
     var byKey = { use: inUse, roll: kept, clut: removable, free: free };
 
@@ -32565,11 +33130,89 @@
     // which is only ever true while every default-on row is still ticked.
     var summaryEl = document.getElementById('staxx-images-summary-text');
     if (summaryEl) {
+      // The bar's clutter includes build cache, so "nothing is cluttering"
+      // is only true when the build cache line has nothing to free either.
+      var bcLeft = imagesData && imagesData.buildCache && imagesData.buildCache.ok && imagesData.buildCache.freeable;
       summaryEl.textContent = (imagesData && imagesData.totals.removableCount)
         ? freed.count + ' image' + (freed.count === 1 ? '' : 's') + ', ' + imagesHumanBytes(freed.bytes) +
           ', are clutter and can be removed.'
+        : bcLeft ? 'No images are clutter right now.'
         : 'Nothing is cluttering Docker’s storage right now.';
     }
+  }
+
+  // Build cache (PLAN_259): Docker's leftover build files, cleared as a
+  // whole by one command rather than ticked row by row, so it gets its own
+  // line under the storage bar. Hidden when the server could not read it.
+  var imagesBcMode = 'older';   // survives the redraws a reload causes
+
+  function imagesBcFigure(bc) {
+    return imagesBcMode === 'all' ? (bc.freeable || 0) : (bc.oldFreeable || 0);
+  }
+
+  function imagesBuildCacheHtml(bc) {
+    if (!bc || !bc.ok) return '';
+    var figure = imagesBcFigure(bc);
+    return '<div class="staxx-images-bc">' +
+      '<span>Build cache: ' + esc(imagesHumanBytes(bc.bytes || 0)) + ' in ' + (bc.entries || 0) +
+      ' entries. Clearing frees <strong id="staxx-images-bc-freed">' + esc(imagesHumanBytes(figure)) +
+      '</strong>.</span>' +
+      '<select class="staxx-input staxx-images-bc-mode" id="staxx-images-bc-mode" aria-label="Which build cache to clear">' +
+        '<option value="older"' + (imagesBcMode === 'older' ? ' selected' : '') + '>Older than 7 days</option>' +
+        '<option value="all"' + (imagesBcMode === 'all' ? ' selected' : '') + '>All unused</option>' +
+      '</select>' +
+      '<button type="button" class="staxx-btn" id="staxx-images-bc-clear"' + (figure ? '' : ' disabled') +
+      '>Clear build cache</button>' +
+    '</div>';
+  }
+
+  // Both buttons stay off while either job runs.
+  function imagesSetBusy(on) {
+    imagesRemove.disabled = on;
+    var clear = document.getElementById('staxx-images-bc-clear');
+    if (clear) clear.disabled = on;
+  }
+
+  function runImagesClearBuildCache() {
+    var sel = document.getElementById('staxx-images-bc-mode');
+    var mode = sel && sel.value === 'all' ? 'all' : 'older';
+    imagesSetBusy(true);
+    imagesMsg.textContent = 'Clearing…';
+    call('images_clear_build_cache', { mode: mode }, 15000).then(function (res) {
+      if (!res.ok || !res.job) {
+        imagesMsg.textContent = res.error || 'Could not start.';
+        imagesUpdateRemoveButton();
+        var clear = document.getElementById('staxx-images-bc-clear');
+        if (clear && imagesData && imagesData.buildCache) clear.disabled = !imagesBcFigure(imagesData.buildCache);
+        return;
+      }
+      imagesBody.innerHTML = '<pre class="staxx-images-joblog" id="staxx-images-joblog"></pre>';
+      imagesCancel.textContent = 'Close';
+      var finished = false, logText = '';
+      imagesWatch = setTimeout(function () {
+        if (!finished) imagesMsg.textContent = 'Still running — check the job log.';
+      }, 900000);
+      track(res.job, {
+        rows: [],
+        verb: 'images',
+        onText: function (text) {
+          logText += text;
+          if (!imagesModal.open) return;
+          var pre = document.getElementById('staxx-images-joblog');
+          if (pre) pre.textContent += text;
+        },
+        done: function () {
+          finished = true;
+          imagesStopWatch();
+          if (!imagesModal.open) return;
+          // The reload redraws the list, so the job's last line moves to the
+          // message area where the person can still read what was freed.
+          var lines = logText.trim().split('\n');
+          imagesMsg.textContent = lines[lines.length - 1] || '';
+          imagesReload();
+        }
+      });
+    });
   }
 
   function renderImagesList() {
@@ -32582,6 +33225,7 @@
       html += '<p class="staxx-notice">' + esc(w) + '</p>';
     });
     html += imagesCapacityBarHtml(imagesData.storage, totals);
+    html += imagesBuildCacheHtml(imagesData.buildCache);
     // Build of layer counting, approved 2026-09-25: when Docker's own layer
     // sizes could not be read the window falls back to each image's full
     // size, which double-counts a layer shared between two clutter images
@@ -32613,12 +33257,12 @@
     });
     if (!ids.length) return;
 
-    imagesRemove.disabled = true;
+    imagesSetBusy(true);
     imagesMsg.textContent = 'Removing…';
     call('images_remove', { ids: ids.join(',') }, 15000).then(function (res) {
       if (!res.ok || !res.job) {
         imagesMsg.textContent = res.error || 'Could not start.';
-        imagesRemove.disabled = false;
+        imagesSetBusy(false);
         return;
       }
       imagesBody.innerHTML = '<pre class="staxx-images-joblog" id="staxx-images-joblog"></pre>';
@@ -32676,7 +33320,8 @@
       imagesData = {
         groups: res.groups, totals: res.totals, warnings: res.warnings || [],
         storage: res.storage || null, broken: res.broken || [],
-        sizing: res.sizing || 'approximate', layers: res.layers || {}
+        sizing: res.sizing || 'approximate', layers: res.layers || {},
+        buildCache: res.buildCache || null
       };
       renderImagesList();
     });
@@ -32696,7 +33341,8 @@
       imagesData = {
         groups: res.groups, totals: res.totals, warnings: res.warnings || [],
         storage: res.storage || null, broken: res.broken || [],
-        sizing: res.sizing || 'approximate', layers: res.layers || {}
+        sizing: res.sizing || 'approximate', layers: res.layers || {},
+        buildCache: res.buildCache || null
       };
       renderImagesList();
       imagesBody.scrollTop = scrollTop;
@@ -32711,6 +33357,17 @@
     imagesBody.addEventListener('click', function (event) {
       var btn = event.target.closest('[data-images-broken-remove]');
       if (btn) imagesBrokenRemove(btn.getAttribute('data-images-broken-remove'));
+      if (event.target.closest('#staxx-images-bc-clear')) runImagesClearBuildCache();
+    });
+
+    imagesBody.addEventListener('change', function (event) {
+      if (event.target.id !== 'staxx-images-bc-mode' || !imagesData || !imagesData.buildCache) return;
+      imagesBcMode = event.target.value === 'all' ? 'all' : 'older';
+      var figure = imagesBcFigure(imagesData.buildCache);
+      var freed = document.getElementById('staxx-images-bc-freed');
+      if (freed) freed.textContent = imagesHumanBytes(figure);
+      var clear = document.getElementById('staxx-images-bc-clear');
+      if (clear) clear.disabled = !figure;
     });
 
     if (imagesCancel) imagesCancel.addEventListener('click', function () { imagesModal.close(); });

@@ -438,6 +438,8 @@ function staxx_start_order_set(string $scope, string $parent, array $names, stri
  * a folder.
  */
 function staxx_start_rekey(array &$start, string $from, string $to): void {
+  // Webhook secrets and last calls are keyed by stack path too (PLAN_261).
+  if (function_exists('staxx_webhook_rekey')) staxx_webhook_rekey($from, $to);
   $rename = function (string $path) use ($from, $to): ?string {
     if ($path === $from) return $to === '' ? null : $to;
     if (str_starts_with($path, $from.'/')) {
@@ -502,6 +504,7 @@ function staxx_folders_follow_rename(string $from, string $to): void {
 
 /** Drop every start-block entry that belongs to one stack, root and branch. */
 function staxx_start_drop(array &$start, string $stack): void {
+  if (function_exists('staxx_webhook_rekey')) staxx_webhook_rekey($stack, '');
   unset($start['services'][$stack]);
 
   foreach (array_keys($start['delay']) as $key) {

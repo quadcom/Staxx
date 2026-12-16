@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.07.00">
+<!ENTITY version              "00.08.00">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "51420f0f4cf4e9099d43fb408333cb6a">
-<!ENTITY packageSHA256        "4bdc8752054233f36a1b963050ace34140a1d1c04963090bbf9f71b185e6df57">
+<!ENTITY packageMD5           "4387a567eb280f01a81b8529d98faa66">
+<!ENTITY packageSHA256        "befbdeed98f52251bec231e070708a8492de56de9687a7dd4d8dc0ad4f585da2">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -37,6 +37,11 @@
 >
 
 <CHANGES>
+###00.08.00
+- The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
+- The Is StaXX in your backup? window now also lists app folders the Appdata Backup plugin skips because they are written by their drive's own path, such as /mnt/cache/appdata/app instead of /mnt/user/appdata/app. A Fix and apply button changes the path in the stack's file and restarts the stack, and the change can be undone from the stack's history. A notice on the stack list says when there are any.
+- Each stack and each app can now call web addresses (webhooks) when something happens: an update installed, failed, found or held back, or the app stopping, starting, restarting, being recreated, turning unhealthy or healthy again, or getting stuck restarting. Each webhook is one line in the new Webhooks part of the editor: an event, an address and an on/off tick. The call carries the stack, app, image, old and new version and a signature made from a secret StaXX keeps for you. Settings › Integrations has the same list for Docker stopping or coming back and for storage clutter. Nothing is sent while Appdata Backup is running.
+- The storage warning and the summary email now count build cache as clutter. On a server that has build cache, the clutter figure is higher after this update even though nothing on disk changed.
 ###00.07.00
 - Each exposed app now has an HTTP/2 switch in Proxy and DNS. An app already in Nginx Proxy Manager shows what Proxy Manager has, a new entry starts with it off, and StaXX changes it only when you flip the switch.
 - A picture link dragged from a GitHub page onto an app's icon now shows straight away, without waiting for Save.
@@ -555,7 +560,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.07.00-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.08.00_dev20261212-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>

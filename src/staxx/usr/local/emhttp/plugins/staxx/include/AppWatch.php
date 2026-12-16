@@ -22,6 +22,8 @@
 require_once '/usr/local/emhttp/plugins/staxx/include/Defines.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Stacks.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Notify.php';
+// The webhook dispatcher (PLAN_261); the watch works without it.
+if (is_file('/usr/local/emhttp/plugins/staxx/include/Webhooks.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
 
 /** The state file; STAXX_APPWATCH_FILE lets a suite point it at /tmp. */
 function staxx_appwatch_file(): string {
@@ -59,6 +61,8 @@ function staxx_appwatch_snapshot(): ?array {
     // the dotted form failed the whole call (found on the box, 2026-10-03).
     '{{with index .State "Health"}}{{.Status}}{{end}}',
     '{{with index .State "Health"}}{{.FailingStreak}}{{else}}0{{end}}',
+    // Last, so a shorter line from an older stub still parses (webhooks, PLAN_261).
+    '{{.Config.Image}}', '{{.State.StartedAt}}',
   ];
   $cmd = escapeshellarg($bin).' inspect --format '.escapeshellarg(implode("\t", $fields))
        .' '.implode(' ', array_map('escapeshellarg', $ids));
@@ -83,6 +87,8 @@ function staxx_appwatch_snapshot(): ?array {
       'restarts' => (int)$p[7],
       'health'   => $p[8],
       'streak'   => (int)$p[9],
+      'image'    => $p[10] ?? '',
+      'started'  => $p[11] ?? '',
     ];
   }
   return $snap;
@@ -180,6 +186,56 @@ function staxx_appwatch_events(array $old, array $now, array $state, int $time):
     $new[$id] = ['restarts' => $times, 'reported' => ['restarting' => !empty($rep['restarting']), 'unhealthy' => !empty($rep['unhealthy'])]];
   }
   return [$events, $new];
+}
+
+/**
+ * The webhook events (PLAN_261) between two snapshots. Pure: $manualStop is
+ * called with a container id and says whether a person stopped it. Events carry
+ * 'dir' for the pass to turn into a stack. Nothing on the first pass ($old empty).
+ * A container replaced under the same working folder and service is one
+ * 'recreated', never a stop plus a start. The health, restart-loop and Docker
+ * events come from staxx_appwatch_events() and are added by the pass.
+ *
+ * @return array[]
+ */
+function staxx_appwatch_webhook_events(array $old, array $now, callable $manualStop, int $time): array {
+  if (!$old) return [];
+  $key = function (array $c): string { return ($c['dir'] ?? '') !== '' && ($c['service'] ?? '') !== '' ? $c['dir']."\n".$c['service'] : ''; };
+  $oldKeys = [];
+  foreach ($old as $id => $o) if ($key($o) !== '') $oldKeys[$key($o)][] = $id;
+  $out = [];
+  $mk = function (string $kind, string $id, array $n, string $by = '', string $reason = '') use ($time) {
+    return ['event' => $kind, 'stack' => '', 'dir' => (string)($n['dir'] ?? ''), 'service' => (string)($n['service'] ?? ''),
+            'container' => (string)($n['name'] ?? ''), 'image' => (string)($n['image'] ?? ''), 'by' => $by, 'reason' => $reason, 'time' => $time];
+  };
+  foreach ($now as $id => $n) {
+    if (isset($old[$id])) continue;
+    $k = $key($n);
+    if ($k !== '' && !empty($oldKeys[$k])) {
+      $gone = array_filter($oldKeys[$k], function ($i) use ($now) { return !isset($now[$i]); });
+      if ($gone) {
+        $out[] = $mk('recreated', (string)$id, $n);
+      }
+    }
+  }
+  foreach ($now as $id => $n) {
+    $o = $old[$id] ?? null;
+    if (!$o) continue;
+    $was = $o['status'] === 'running';
+    $is  = $n['status'] === 'running';
+    if ($was && !$is) {
+      if (in_array($n['status'], ['exited', 'dead'], true) && $manualStop((string)$id)) { $out[] = $mk('stopped', (string)$id, $n, 'person'); continue; }
+      $reason = '';
+      if (!empty($n['oom'])) $reason = 'It ran out of memory.';
+      elseif (!in_array((int)$n['exitCode'], [0, 137, 143], true)) $reason = 'It stopped with error code '.(int)$n['exitCode'].'.';
+      $out[] = $mk('stopped', (string)$id, $n, 'itself', $reason);
+    } elseif (!$was && $is) {
+      $out[] = $mk('started', (string)$id, $n);
+    } elseif ($was && $is && ($o['started'] ?? '') !== '' && ($n['started'] ?? '') !== '' && $o['started'] !== $n['started']) {
+      $out[] = $mk('restarted', (string)$id, $n);
+    }
+  }
+  return $out;
 }
 
 /** How long Docker must stay unanswering before the message goes (PLAN_223): longer than an ordinary restart. */
@@ -284,6 +340,27 @@ function staxx_appwatch_docker_step(array $rec, bool $answering, bool $enabled, 
 }
 
 /**
+ * The watch's own health, restart-loop and Docker events in the webhook shape.
+ * The watch's 'stopped' is left out: staxx_appwatch_webhook_events() covers every stop.
+ *
+ * @return array[]
+ */
+function staxx_appwatch_webhook_passthrough(array $events, int $time): array {
+  $out = [];
+  foreach ($events as $e) {
+    if (!in_array($e['kind'], ['unhealthy', 'healthy', 'restarting', 'dockerdown', 'dockerback'], true)) continue;
+    $out[] = ['event' => $e['kind'], 'stack' => (string)($e['stack'] ?? ''), 'dir' => (string)($e['dir'] ?? ''), 'service' => (string)($e['service'] ?? ''),
+              'container' => (string)($e['name'] ?? ''), 'image' => '', 'by' => '', 'reason' => (string)($e['reason'] ?? ''), 'time' => $time];
+  }
+  return $out;
+}
+
+/** Hand the list to the dispatcher in one call; nothing when empty or when it is absent. */
+function staxx_appwatch_send_webhooks(array $events): void {
+  if ($events && function_exists('staxx_webhook_dispatch')) staxx_webhook_dispatch(array_values($events));
+}
+
+/**
  * One look: read last minute's file, snapshot, work out the events, write the
  * file back, hand the events to the message system. A pass still running from
  * last minute holds the lock and this one just leaves.
@@ -303,9 +380,14 @@ function staxx_appwatch_pass(): void {
   $time = staxx_notify_now();
   // The 'docker' key is only written while a record exists, so a healthy
   // server's file looks as it did before PLAN_223.
-  $write = function (array $snapshot, array $st, array $dockerRec) use ($file) {
+  // The backup flag is kept so the pass after a backup is quiet too (PLAN_261).
+  $wasBackup = !empty($saved['backup']);
+  $backup = function_exists('staxx_webhook_backup_running') && staxx_webhook_backup_running();
+  $quiet = $backup || $wasBackup;
+  $write = function (array $snapshot, array $st, array $dockerRec) use ($file, $backup) {
     $data = ['snapshot' => $snapshot, 'state' => $st];
     if ($dockerRec) $data['docker'] = $dockerRec;
+    if ($backup) $data['backup'] = true;
     $tmp = $file.'.tmp';
     if (file_put_contents($tmp, json_encode($data)) !== false) @rename($tmp, $file);
   };
@@ -315,8 +397,9 @@ function staxx_appwatch_pass(): void {
     // Docker could not be read: keep the old snapshot and state exactly, and
     // only touch the file when the down record changed.
     [$dockerEvents, $newRec] = staxx_appwatch_docker_step($rec, false, staxx_appwatch_docker_enabled(), staxx_appwatch_array_started(), staxx_appwatch_uptime(), $time);
-    if ($newRec !== $rec) $write($old, $state, $newRec);
+    if ($newRec !== $rec || $backup !== $wasBackup) $write($old, $state, $newRec);
     if ($dockerEvents) staxx_notify_events($dockerEvents);
+    if (!$quiet) staxx_appwatch_send_webhooks(staxx_appwatch_webhook_passthrough($dockerEvents, $time));
     flock($lock, LOCK_UN); fclose($lock);
     return;
   }
@@ -327,12 +410,23 @@ function staxx_appwatch_pass(): void {
   $events = array_values(array_filter($events, fn($e) => !($e['kind'] === 'stopped' && staxx_appwatch_manual_stop((string)$e['id']))));
   foreach ($events as $i => $e) unset($events[$i]['id']);
 
+  // Webhook events: derived before the notification events lose their 'dir'.
+  $hooks = [];
+  if (!$quiet) {
+    $hooks = array_merge(staxx_appwatch_webhook_events($old, $now, 'staxx_appwatch_manual_stop', $time),
+                         staxx_appwatch_webhook_passthrough($events, $time));
+  }
+
   // The store is only walked when there is something to say, not every minute.
-  if ($events) {
+  if ($events || $hooks) {
     $map = staxx_stack_compose_map();
     foreach ($events as $i => $e) {
       if ($e['stack'] === '') $events[$i]['stack'] = staxx_appwatch_stack_for($e['dir'], $map);
       unset($events[$i]['dir']);
+    }
+    foreach ($hooks as $i => $h) {
+      if ($h['stack'] === '' && isset($h['dir'])) $hooks[$i]['stack'] = staxx_appwatch_stack_for($h['dir'], $map);
+      unset($hooks[$i]['dir']);
     }
   }
 
@@ -340,6 +434,9 @@ function staxx_appwatch_pass(): void {
   // Docker events carry no dir or stack lookup, so they join after the loop above.
   $events = array_merge($dockerEvents, $events);
   if ($events) staxx_notify_events($events);
+  // Docker events carry no stack, so they are added after the lookup above.
+  if (!$quiet) $hooks = array_merge($hooks, staxx_appwatch_webhook_passthrough($dockerEvents, $time));
+  staxx_appwatch_send_webhooks($hooks);
 
   flock($lock, LOCK_UN);
   fclose($lock);

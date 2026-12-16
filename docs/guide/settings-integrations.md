@@ -6,7 +6,7 @@
 
 This tab, in **Settings**, holds sign-in details for Docker Hub, your own image registries, the
 StaXXCrypt hashing container, and the Proxy and DNS connection to Nginx Proxy Manager and Pi-hole. It
-also holds the Error explanations switch and your connection to the feedback board.
+also holds the Error explanations switch, your connection to the feedback board and the server's own webhooks.
 
 ![The Integrations tab in full: the Docker Hub access box with its Username and Access token fields, the Registries you run yourself box with its address field and Add button, and the StaXXCrypt hashing container box with its dropdown, its state line, the four password formats each marked passes, the What is inside it list and the Show the recipe link](../images/guide/settings-registries-tab.png)
 ![The lower part of the Integrations tab: the Proxy and DNS box holding the Nginx Proxy Manager box with a greyed-out QUIC switch, the Pi-hole box, the Allow insecure connections switch and the Test connection button, then the Error explanations switch, and the Feedback board box reading Connected as Alex with a Disconnect button](../images/guide/settings-integrations-proxy.png)
@@ -81,6 +81,19 @@ passwords you have saved, and see what each one says. Save your changes first.
 | Send Docker errors StaXX cannot explain | With this on, StaXX sends Docker Compose's message, with names, paths and addresses taken out, the first time it meets one it cannot explain, so an explanation can be written. With it off, nothing is sent. |
 
 New explanations reach StaXX once a day, whichever way this is set.
+
+## Webhooks
+
+![The Webhooks box on the Integrations tab, under the foot of the Error explanations box: the Secret line with a Make a secret button, one line ticked on and set to Docker stopped with an address on 192.168.1.20 ending ?reason=dockerdown, a paper plane and a cross, the + Add a webhook button, and the box's explanation underneath](../images/guide/settings-integrations-webhooks.png)
+
+| Event | Called when |
+|---|---|
+| **Docker stopped** | Docker on the server stops. |
+| **Docker back** | Docker is running again. |
+| **Storage clutter** | The storage warning first appears. |
+
+The lines, the secret and the test call work as they do for an app; see [Webhooks](webhooks.md).
+Press **Save** to keep your changes.
 
 ## Feedback board
 

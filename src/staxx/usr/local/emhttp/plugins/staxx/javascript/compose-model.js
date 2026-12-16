@@ -6065,6 +6065,203 @@
     return true;
   }
 
+  /* =====================================================================
+   * x-unraid.webhooks (PLAN_261) — a list of {event, url, enabled} at stack
+   * level (service '') or under one service. The one list under x-unraid the
+   * form edits, so it has its own small writers instead of the scalar-leaf
+   * path: each one touches only the line(s) of the item named, by index, and
+   * every other line — comments, other keys, order — is left as it was.
+   * `enabled` is written only when false; true is the absence of the key.
+   * ===================================================================== */
+
+  // The map holding one scope's keys: the document root, or one service's map.
+  function webhookScopeMap(doc, service) {
+    if (service === '') return doc.root && doc.root.kind === 'map' ? doc.root : null;
+    var p = serviceMapOf(doc, service);
+    return p ? p.value : null;
+  }
+
+  // The live pieces of one scope's webhooks list, read fresh (every edit
+  // re-parses, so nothing from before it may be held). Any piece is null when
+  // it is absent or in a shape this cannot safely write into.
+  function webhookParts(doc, service) {
+    var map = webhookScopeMap(doc, service);
+    var xu = map ? map.pairs['x-unraid'] || null : null;
+    var xmap = xu && xu.value && xu.value.kind === 'map' ? xu.value : null;
+    var wp = xmap ? xmap.pairs['webhooks'] || null : null;
+    var seq = wp && wp.value && wp.value.kind === 'seq' ? wp.value : null;
+    return { map: map, xu: xu, xmap: xmap, wp: wp, seq: seq };
+  }
+
+  /**
+   * The webhooks one scope declares, in file order:
+   * { items: [{event, url, enabled, unreadable}], unreadable }.
+   * An item the form cannot edit (not a map, or an event/url that is not a
+   * plain scalar) comes back with unreadable: true and is never written to;
+   * the whole list is unreadable when its key holds something other than a
+   * block list (a flow list, an alias), so nothing is added into it.
+   */
+  function readWebhooks(doc, service) {
+    var out = { items: [], unreadable: false };
+    var p = webhookParts(doc, service);
+    if (p.xu && p.xu.value && !p.xmap) { out.unreadable = true; return out; }   // x-unraid: {…} or a scalar
+    if (!p.wp) return out;
+    if (p.wp.value && !p.seq) { out.unreadable = true; return out; }
+    if (!p.seq) return out;                                                    // a bare "webhooks:"
+    p.seq.items.forEach(function (it) {
+      var m = it.value && it.value.kind === 'map' ? it.value : null;
+      var ev = m ? scalarWordOf(m.pairs['event']) : null;
+      var url = m ? scalarWordOf(m.pairs['url']) : null;
+      var en = m && m.pairs['enabled'] ? scalarWordOf(m.pairs['enabled']) : null;
+      out.items.push({
+        event: ev === null ? '' : ev,
+        url: url === null ? '' : url,
+        enabled: !(en !== null && /^false$/i.test(en)),
+        unreadable: !m || ev === null || url === null ||
+                    (!!m.pairs['enabled'] && en === null)
+      });
+    });
+    return out;
+  }
+
+  function webhookItemAt(doc, service, index) {
+    var p = webhookParts(doc, service);
+    var item = p.seq ? p.seq.items[index] : null;
+    if (!item) return null;
+    p.item = item;
+    p.imap = item.value && item.value.kind === 'map' ? item.value : null;
+    return p;
+  }
+
+  // Adds one webhook at the end of the scope's list, creating the list (and
+  // the scope's x-unraid block when it has none) as needed. item is
+  // {event, url, enabled}. Returns true, or false with the file untouched.
+  function addWebhook(doc, service, item) {
+    if (hasUnreadTail(doc)) return false;
+    var evRaw  = emitScalar(item.event, 'plain', false);
+    var urlRaw = emitScalar(item.url,   'plain', false);
+    if (evRaw === null || urlRaw === null) return false;
+    var before = doc.lines.slice();
+    var countBefore = readWebhooks(doc, service).items.length;
+    function rollback() { doc.lines = before; splice(doc, 0, 0, []); return false; }
+
+    var p = webhookParts(doc, service);
+    if (!p.map) return false;
+    if (!p.xu) {
+      if (service === '') {
+        // A stack-level block has to land ahead of services:, as the scaffold
+        // writer places it, not at the end of the file behind everything it
+        // describes.
+        var sv = doc.root.pairs['services'];
+        if (!sv) return false;
+        splice(doc, sv.leadStart, 0, [pad(doc.root.indent) + 'x-unraid:']);
+      } else if (insertChild(doc, serviceMapOf(doc, service), 'x-unraid', null) < 0) {
+        return rollback();
+      }
+      p = webhookParts(doc, service);
+    }
+    if (!p.xu || (p.xu.value && !p.xmap)) return rollback();   // a shape this cannot write into
+
+    function itemLines(dash, cont) {
+      var l = [dash + 'event: ' + evRaw, cont + 'url: ' + urlRaw];
+      if (item.enabled === false) l.push(cont + 'enabled: false');
+      return l;
+    }
+    var at, lines;
+    if (p.seq) {
+      var last = p.seq.items[p.seq.items.length - 1];
+      lines = itemLines(pad(p.seq.indent) + '-' + pad(Math.max(1, last.contentCol - last.indent - 1)),
+                        pad(last.contentCol));
+      at = p.seq.end;
+    } else if (p.wp && !p.wp.value) {                // a bare "webhooks:" with nothing under it
+      lines = itemLines(pad(p.wp.indent + 2) + '- ', pad(p.wp.indent + 4));
+      at = p.wp.end;
+    } else if (p.wp) {
+      return rollback();                              // a flow list, alias or scalar
+    } else {
+      var ind = p.xmap ? p.xmap.indent : p.xu.indent + 2;
+      var lastKey = p.xmap && p.xmap.keys.length ? p.xmap.pairs[p.xmap.keys[p.xmap.keys.length - 1]] : null;
+      at = lastKey ? lastKey.end : (p.xmap ? p.xmap.start : p.xu.end);
+      lines = [pad(ind) + 'webhooks:'].concat(itemLines(pad(ind + 2) + '- ', pad(ind + 4)));
+    }
+    splice(doc, at, 0, lines);
+
+    // The write is trusted only once the file reads back with one more item.
+    return readWebhooks(doc, service).items.length === countBefore + 1 ? true : rollback();
+  }
+
+  // Changes event, url and/or enabled of the item at `index`. Only the
+  // keys present in `patch` are touched. Returns true, or false with the file
+  // untouched (an item the form cannot read is never written over).
+  function setWebhook(doc, service, index, patch) {
+    if (hasUnreadTail(doc)) return false;
+    var before = doc.lines.slice();
+    function rollback() { doc.lines = before; splice(doc, 0, 0, []); return false; }
+
+    var keys = ['event', 'url', 'enabled'];
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      if (patch[key] === undefined) continue;
+      var h = webhookItemAt(doc, service, index);          // re-read: the last write re-parsed
+      if (!h || !h.imap) return rollback();
+      var pair = h.imap.pairs[key];
+
+      if (key === 'enabled' && patch.enabled !== false) {
+        // Back to the default: the key goes, comment lines above it with it.
+        if (!pair) continue;
+        if (pair.start === h.item.start) {
+          // "- enabled: false" shares its line with the dash, so it cannot go
+          // alone; it is written true instead.
+          if (!pair.value || pair.value.kind !== 'scalar' ||
+              !writeScalar(doc, scalarSpot(pair.value), 'true', 'bare')) return rollback();
+        } else {
+          spliceBlock(doc, pair.leadStart, pair.end);
+        }
+        continue;
+      }
+
+      var text = key === 'enabled' ? 'false' : String(patch[key]);
+      var style = key === 'enabled' ? 'bare' : 'plain';
+      if (pair) {
+        if (!pair.value || pair.value.kind !== 'scalar') return rollback();
+        if (pair.value.value === text) continue;
+        if (!writeScalar(doc, scalarSpot(pair.value), text, key === 'enabled' ? 'bare' : pair.value.style)) return rollback();
+      } else {
+        var raw = emitScalar(text, style, false);
+        if (raw === null) return rollback();
+        splice(doc, h.imap.end, 0, [pad(h.imap.indent) + key + ': ' + raw]);
+      }
+    }
+    return true;
+  }
+
+  // Removes the item at `index`. The last one takes the webhooks: key with it
+  // (a bare key is null and compose-valid but pointless), and an x-unraid
+  // block this wrote and nothing else uses goes too.
+  function removeWebhook(doc, service, index) {
+    if (hasUnreadTail(doc)) return false;
+    var h = webhookItemAt(doc, service, index);
+    if (!h) return false;
+    if (h.seq.items.length > 1) { spliceBlock(doc, h.item.leadStart, h.item.end); return true; }
+
+    spliceBlock(doc, h.wp.leadStart, h.wp.end);
+    var p = webhookParts(doc, service);
+    if (p.xu && (!p.xu.value || (p.xmap && p.xmap.keys.length === 0))) {
+      // Physical extent, as removeUpdateKey() measures it: a block still
+      // holding comment lines is not a husk, and those are the author's.
+      var bare = true, last = p.xu.start;
+      for (var i = p.xu.start + 1; i < doc.lines.length; i++) {
+        var line = doc.lines[i];
+        if (/^[ \t]*$/.test(line)) continue;
+        if (line.match(/^[ \t]*/)[0].length <= p.xu.indent) break;
+        bare = false;
+        last = i;
+      }
+      if (bare) spliceBlock(doc, p.xu.leadStart, Math.max(p.xu.end, last + 1));
+    }
+    return true;
+  }
+
   /**
    * removeKey's twin for a top-level declaration rather than a service —
    * setPart()'s declaration branch uses this to drop whichever of
@@ -10540,6 +10737,11 @@
     // Phase 3 (PLAN_8) calls this from stacks.js to drop a whole
     // healthcheck/deploy block when its tick box is switched off.
     removeKey: removeKey,
+    // PLAN_261: the x-unraid.webhooks list, stack-wide ('') or per service.
+    readWebhooks: readWebhooks,
+    addWebhook: addWebhook,
+    setWebhook: setWebhook,
+    removeWebhook: removeWebhook,
     // Phase 4 (PLAN_8): healthcheck.test written back as one canonical line.
     // splitQuoted/parseFlowList are exported because stacks.js's own
     // commandSay() gloss needs the same splitting — see the comment beside
