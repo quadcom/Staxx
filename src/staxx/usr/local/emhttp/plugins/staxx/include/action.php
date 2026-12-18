@@ -2712,10 +2712,12 @@ switch ($action) {
     $where['live'] = (object)$where['live'];
     staxx_reply(['ok' => true] + $where);
 
-  /* ---- makes NPM and Pi-hole match this stack's expose blocks. Refuses on
-   * the same "changed since it was opened" race 'save' guards against —
-   * here the file could have been saved again, in another tab, between the
-   * save this confirm dialog followed and the Apply button being pressed. ---- */
+  /* ---- the Status row's Apply: makes NPM and Pi-hole match this stack's file
+   * now (the same reconcile a save, a start and the app watch run), as a retry
+   * after a failure. Refuses on the same "changed since it was opened" race
+   * 'save' guards against — the file could have been saved again, in another
+   * tab, since the editor read it. Replies with the per-service result and
+   * the last few apply-record entries. ---- */
   case 'expose-apply':
     $fingerprint = (string)($_POST['fingerprint'] ?? '');
     $onDisk = staxx_stack_fingerprint($name);
@@ -2728,10 +2730,19 @@ switch ($action) {
                     . 'stack again to see the current version, then try again.',
       ]);
     }
-    $err = '';
-    $services = staxx_expose_run($name, true, $err);
+    if (!staxx_expose_configured()) {
+      staxx_reply(['ok' => false, 'error' => 'Nginx Proxy Manager and Pi-hole are not set up yet — fill in their addresses in the Integrations settings.']);
+    }
+    $services = []; $err = '';
+    staxx_expose_reconcile($name, 'Apply pressed', $services, $err);
     if ($err !== '') staxx_reply(['ok' => false, 'error' => $err]);
-    staxx_reply(['ok' => true, 'services' => $services]);
+    staxx_reply(['ok' => true, 'services' => $services, 'log' => staxx_expose_log_read($name, 5)]);
+
+  /* ---- read-only, one stack: the record of what was applied to Nginx Proxy
+   * Manager and Pi-hole, why and when — the last ten entries, oldest first. ---- */
+  case 'expose-log':
+    if (!staxx_valid_path($name)) staxx_fail('That stack name is not valid.');
+    staxx_reply(['ok' => true, 'log' => staxx_expose_log_read($name, 10)]);
 
   /* ---- read-only, every stack: drives the per-service DNS mark (B5) ---- */
   case 'expose-status':

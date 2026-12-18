@@ -4115,6 +4115,11 @@ function staxx_save_stack(string $name, string $yaml, string &$error, ?string &$
 
   // A brand new stack just changed the tree's shape; see staxx_scan_stacks_reset().
   staxx_scan_stacks_reset();
+
+  // Whatever the saved file says about proxy and DNS is applied, detached so
+  // the save never waits on Nginx Proxy Manager or Pi-hole (PLAN_262).
+  require_once __DIR__.'/Expose.php';
+  staxx_expose_reconcile_start($name, 'saved in StaXX');
   return true;
 }
 
@@ -8782,16 +8787,17 @@ function staxx_start_job(string $name, string $verb, string &$error, $service = 
   // so after a start the job looks once at whether it stopped on a taken port.
   // Nothing about it is in $shown: the line shown is what compose ran.
   $hostSvcs = $startsSomething ? staxx_hostport_services($file, $names) : [];
-  // Proxy and DNS entries that wait for a running container are applied once
-  // compose is done. Verbs that only start or recreate; not stop, pull or remove.
+  // After a start the whole stack's proxy and DNS entries are reconciled with
+  // its file (a service's address is only known once its container runs).
+  // Verbs that only start or recreate; not stop, pull or remove.
   // Expose.php is loaded here rather than relied on: the scheduled update run
   // (scripts/update-check) starts jobs without the endpoint's includes, and
   // an update is exactly when Docker can hand out a new address.
   $exposeStep = '';
   $starts = in_array($verb, ['up', 'restart', 'recreate', 'update', 'rebuild', 'rollback-pull'], true);
   if ($starts) require_once __DIR__.'/Expose.php';
-  if ($starts && staxx_expose_has_assigned($name)) {
-    $exposeStep = staxx_php_bin().' '.escapeshellarg(STAXX_ROOT.'/scripts/expose-sync').' '.escapeshellarg($name).' 2>&1';
+  if ($starts && staxx_expose_has_work($name)) {
+    $exposeStep = staxx_php_bin().' '.escapeshellarg(STAXX_ROOT.'/scripts/expose-sync').' '.escapeshellarg($name).' '.escapeshellarg('stack started').' 2>&1';
   }
   // After a start both looks run, one after the other; either finding
   // something fails the job (exit 1 from the group), a crash of the check

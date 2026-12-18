@@ -24,6 +24,8 @@ require_once '/usr/local/emhttp/plugins/staxx/include/Stacks.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Notify.php';
 // The webhook dispatcher (PLAN_261); the watch works without it.
 if (is_file('/usr/local/emhttp/plugins/staxx/include/Webhooks.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
+// Proxy and DNS: the pass also notices stacks whose file changed outside StaXX (PLAN_262).
+if (is_file('/usr/local/emhttp/plugins/staxx/include/Expose.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Expose.php';
 
 /** The state file; STAXX_APPWATCH_FILE lets a suite point it at /tmp. */
 function staxx_appwatch_file(): string {
@@ -371,6 +373,14 @@ function staxx_appwatch_pass(): void {
   if (!is_dir($dir)) @mkdir($dir, 0755, true);
   $lock = @fopen($file.'.lock', 'c');
   if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return;
+
+  // Whatever a stack's file says about proxy and DNS is applied even when it
+  // was changed by hand or by an agent: stat calls only, each stack that
+  // differs gets its own detached reconcile, so this never waits on it. Skipped
+  // when a suite points the state file elsewhere, so a test never starts real work.
+  if (function_exists('staxx_expose_watch') && (string)getenv('STAXX_APPWATCH_FILE') === '') {
+    try { staxx_expose_watch(); } catch (Throwable $e) { error_log('StaXX: proxy and DNS watch failed: '.$e->getMessage()); }
+  }
 
   $saved = is_file($file) ? json_decode((string)file_get_contents($file), true) : null;
   $old   = is_array($saved['snapshot'] ?? null) ? $saved['snapshot'] : [];

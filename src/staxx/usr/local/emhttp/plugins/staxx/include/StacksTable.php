@@ -2689,6 +2689,12 @@ function staxx_render_rows(array $rows, bool $canRun, bool $storeReachable = tru
                         (string)($kid['declared'] ?? ''), (bool)($kid['build'] ?? false), $updateGlobal)): ?>
                   <?= staxx_update_mark_html() ?>
                 <? endif; ?>
+                <?php
+                  // PLAN_262 — the container that carries the proxy and DNS
+                  // shows the same mark as the stack row, so the target is
+                  // visible without opening the editor (Adrian, 2026-12-18).
+                ?>
+                <?= staxx_dnsmark_placeholder_html($s['name'], $kid['service'], $kidMeta) ?>
                 <? if ($kid['name'] !== '' && $kid['name'] !== $kid['service']): ?>
                   <span class="staxx-sub"><?= htmlspecialchars($kid['name']) ?></span>
                 <? endif; ?>

@@ -7102,6 +7102,17 @@ div.title.staxx-has-titlebar {
   cursor: help;
 }
 
+.staxx-scaffold .staxx-fieldrow--exposestatus[hidden] { display: none; }
+
+/* PLAN_262: the Recent changes list under Status — one line per apply the
+   server recorded, a failed one in the same red as a refusal. */
+.staxx-scaffold .staxx-expose-logline {
+  color: #fff;
+  font-size: 1.3rem;
+  padding: 0.3rem 0;
+}
+.staxx-scaffold .staxx-expose-logline--bad { color: #f85149; }
+
 .staxx-expose-remove {
   display: flex;
   justify-content: flex-end;
