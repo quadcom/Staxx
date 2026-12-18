@@ -1367,6 +1367,27 @@ function staxx_expose_reconcile(string $rel, string $trigger, array &$services =
   }
 }
 
+/**
+ * What the last-applied records hold that the current configs no longer want,
+ * for services that still have an expose block: a different domain removes the
+ * old proxy host and Pi-hole name; DNS now off removes only the Pi-hole name.
+ * (A block that is gone altogether is handled separately.) Pure.
+ *
+ * @param array $records service => {domain, npm_id, dns_ip}
+ * @param array $configs service => staxx_expose_config() result
+ * @return array[] [service, npmChoice, dnsChoice, 'domain'|'dns-off']
+ */
+function staxx_expose_stale_entries(array $records, array $configs): array {
+  $out = [];
+  foreach ($records as $svc => $rec) {
+    if (!isset($configs[$svc])) continue;
+    $old = (string)($rec['domain'] ?? '');
+    if ($old !== '' && $old !== (string)$configs[$svc]['domain']) $out[] = [$svc, 'delete', 'delete', 'domain'];
+    elseif (empty($configs[$svc]['dns']) && (string)($rec['dns_ip'] ?? '') !== '') $out[] = [$svc, 'keep', 'delete', 'dns-off'];
+  }
+  return $out;
+}
+
 /** The body of staxx_expose_reconcile(), run holding the stack's lock. */
 function staxx_expose_reconcile_locked(string $rel, string $trigger, string $file, array &$services, string &$runErr): array {
   $fp = staxx_expose_files_fingerprint(staxx_compose_files($file));
@@ -1403,6 +1424,26 @@ function staxx_expose_reconcile_locked(string $rel, string $trigger, string $fil
       }
       if ($bad !== '') $failed[] = $bad;
       elseif ($did) $changed[] = 'Removed the proxy entry and DNS name for '.$domain.', which the file no longer asks for.';
+    }
+
+    // A changed domain or DNS switched off leaves entries behind that the run
+    // below never plans a step for, so they are taken out first.
+    foreach (staxx_expose_stale_entries(staxx_expose_json_read($rel), $configs) as [$svcName, $npmChoice, $dnsChoice, $why]) {
+      $rec = staxx_expose_json_read($rel)[$svcName] ?? [];
+      $old = (string)($rec['domain'] ?? $svcName);
+      $rErr = '';
+      $res = staxx_expose_remove($rel, (string)$svcName, $npmChoice, $dnsChoice, $rErr);
+      if ($rErr !== '') { $failed[] = 'Could not remove the old entries for '.$old.': '.$rErr; continue; }
+      $r = $res[$svcName] ?? [];
+      $bad = '';
+      foreach (['npm' => 'proxy entry', 'dns' => 'DNS name'] as $k => $what) {
+        if (isset($r[$k]) && empty($r[$k]['ok'])) $bad = 'Could not remove the old '.$what.' for '.$old.': '.(($r[$k]['error'] ?? '') !== '' ? $r[$k]['error'] : 'unknown error');
+      }
+      if ($bad !== '') { $failed[] = $bad; continue; }
+      if ($r === []) continue;
+      $changed[] = $why === 'domain'
+        ? 'Removed the proxy entry and DNS name for '.$old.' because the domain changed to '.$configs[$svcName]['domain'].'.'
+        : 'Removed the old Pi-hole DNS name '.$old.' because DNS is now off.';
     }
 
     if ($configs !== []) {

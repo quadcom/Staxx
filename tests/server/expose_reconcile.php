@@ -58,6 +58,14 @@ ok(staxx_expose_step_done_line(['target' => 'npm', 'op' => 'create'], 'a.example
 ok(staxx_expose_step_done_line(['target' => 'pihole', 'op' => 'create'], 'a.example') === 'Added the Pi-hole DNS name a.example.', 'pihole create line');
 ok(staxx_expose_step_done_line(['target' => 'npm', 'op' => 'none'], 'a.example') === '', 'a step that changed nothing says nothing');
 
+// --- entries left behind by a changed domain or DNS switched off
+$recs = ['w' => ['domain' => 'old.example', 'npm_id' => 3, 'dns_ip' => '10.0.0.2']];
+ok(staxx_expose_stale_entries($recs, ['w' => ['domain' => 'new.example', 'dns' => true]]) === [['w', 'delete', 'delete', 'domain']], 'a changed domain removes the proxy host and DNS name');
+ok(staxx_expose_stale_entries($recs, ['w' => ['domain' => 'old.example', 'dns' => false]]) === [['w', 'keep', 'delete', 'dns-off']], 'DNS switched off removes only the DNS name');
+ok(staxx_expose_stale_entries(['w' => ['domain' => 'old.example', 'npm_id' => 3]], ['w' => ['domain' => 'old.example', 'dns' => false]]) === [], 'DNS off with no DNS entry recorded does nothing');
+ok(staxx_expose_stale_entries($recs, ['w' => ['domain' => 'old.example', 'dns' => true]]) === [], 'an unchanged service does nothing');
+ok(staxx_expose_stale_entries($recs, []) === [], 'a service without a block is left to the gone-block path');
+
 @exec('rm -rf '.escapeshellarg($dir));
 echo $fail === 0 ? "\nAll passed\n" : "\n$fail failed\n";
 exit($fail === 0 ? 0 : 1);
