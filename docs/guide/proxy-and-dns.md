@@ -14,7 +14,7 @@ Manager; Pi-hole is optional.
    of Settings.
 2. Open the app's stack, press its **Sections** button, and turn on **Proxy and DNS**.
 3. Type a domain name, choose a certificate, and turn on **DNS name** if you want one.
-4. Press **Save**, then **Apply** to write the entry into Nginx Proxy Manager and Pi-hole.
+4. Press **Save**. StaXX writes the entry into Nginx Proxy Manager and Pi-hole.
 
 ## Setting up the connection
 
@@ -63,20 +63,25 @@ Its settings are kept while it is off.
 
 ## Saving and applying
 
-Press **Save** as usual. If the Proxy and DNS group has changed, StaXX then shows what it is about
-to do in Nginx Proxy Manager and Pi-hole, one line per change.
+Whatever the stack's file says about proxy and DNS is put into Nginx Proxy Manager and Pi-hole, however
+the file was changed:
 
-![The box that opens after Save, titled Update the proxy and DNS for jellyfin-demo, listing a proxy entry to create and a Pi-hole name to add, with Not now and Apply](../images/guide/proxy-and-dns-apply-confirm-closeup.png)
+| The file changed by | StaXX applies it |
+|---|---|
+| **Save** in StaXX | Straight after the save. |
+| A hand edit, or another program writing the file | Within about a minute. |
+| Starting, restarting or updating the stack | Each time. |
 
-Press **Apply** to make the changes now, or **Not now** to leave the stack saved without applying
-them yet. Left unapplied, the app's DNS mark on the stack list shows red until you apply it, from
-here or from the mark itself.
+![An app's Proxy and DNS section in the editor: the Pi-hole line pointing penpot.example.com at 192.168.1.52, Status with a green tick for Nginx Proxy Manager and for Pi-hole, both matching, and Recent changes listing two lines: at 14:14 a file changed outside StaXX that updated the proxy entry, and at 08:25 a save in StaXX that created the proxy entry and added the Pi-hole DNS name](../images/guide/proxy-and-dns-recent-changes.png)
+
+Each change is listed under **Status**, in **Recent changes**, with the time and what caused it. When
+a change cannot be made, the line is red, an Unraid notification says why, and the app's DNS mark on the
+stack list stays red. Fix the cause, then press **Apply** under **Status** to try again.
 
 ## Taking over an entry you already have
 
-If Nginx Proxy Manager or Pi-hole already has an entry for the domain you typed, the box after
-**Save** offers to take it over. It lists anything that would change, or says **Nothing about it
-changes.** Press **Apply** to take it over as it is.
+If Nginx Proxy Manager or Pi-hole already has an entry for the domain you typed, StaXX takes it over
+and changes it to match the file. **Recent changes** says what it changed.
 
 - A proxy entry that answers for several domain names must be split in Nginx Proxy Manager first,
   one name per entry.
@@ -91,8 +96,8 @@ Turn **Enabled** off to switch the proxy entry off. The Pi-hole name stays as it
 Press **Remove from proxy and DNS** to take the app off both services. The proxy entry and the
 Pi-hole name are deleted when you save.
 
-If you clear the domain name or turn **DNS name** off instead, **Save** asks what to do with each
-entry: switch the proxy entry off, delete it or keep it, and delete or keep the Pi-hole name.
+Turn **DNS name** off and the Pi-hole name is deleted. Change the domain name and the entries for the
+old name are deleted, and new ones made.
 
 ## The DNS mark on the stack list
 
