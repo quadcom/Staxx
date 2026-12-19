@@ -1,0 +1,56 @@
+#!/bin/bash
+# StaXX — the boot pass: create again any boot-start container that is missing.
+#
+# Started by event/docker_started. Unraid's rc.docker starts the containers
+# that exist and skips a missing one without a word, so once rc.docker has
+# had time to finish, this runs `compose up -d` for the boot-start services
+# that have no container (staxx_autostart_create_missing() in
+# include/Autostart.php does the choosing, the starting and the notification).
+#
+# Copyright 2026, StaXX contributors. GPL-2.0.
+
+set -uo pipefail
+
+PLUGIN_DIR="/usr/local/emhttp/plugins/staxx"
+LOG="/tmp/staxx/boot-start.log"
+
+mkdir -p "$(dirname "${LOG}")"
+: > "${LOG}"
+
+# One pass at a time: an atomic mkdir, abandoned after an hour.
+LOCKDIR="/tmp/staxx/boot-start.lock"
+if ! mkdir "${LOCKDIR}" 2>/dev/null; then
+  age=$(( $(date +%s) - $(stat -c %Y "${LOCKDIR}" 2>/dev/null || echo 0) ))
+  if [[ ${age} -lt 3600 ]]; then
+    echo "$(date '+%F %T') another boot pass is running; skipping." >> "${LOG}"
+    exit 0
+  fi
+  rm -rf "${LOCKDIR}"
+  mkdir "${LOCKDIR}" 2>/dev/null || exit 0
+fi
+trap 'rmdir "${LOCKDIR}" 2>/dev/null' EXIT INT TERM
+
+# No data store means no stacks.
+store_root=$(sed -n 's/^[[:space:]]*STORE_ROOT[[:space:]]*=[[:space:]]*"\?\([^"]*\)"\?[[:space:]]*$/\1/p' \
+  /boot/config/plugins/staxx/staxx.cfg 2>/dev/null | tail -n1)
+[[ -n "${store_root}" ]] || exit 0
+
+# Wait (up to five minutes) until Docker answers, then give rc.docker's own
+# start loop time to run its course, waits included.
+for _ in $(seq 1 60); do
+  timeout -k 2 10 docker info >/dev/null 2>&1 && break
+  sleep 5
+done
+timeout -k 2 10 docker info >/dev/null 2>&1 || { echo "$(date '+%F %T') Docker never answered." >> "${LOG}"; exit 0; }
+sleep 30
+
+php_bin=""
+for candidate in /usr/bin/php /usr/local/bin/php; do
+  if [[ -x "${candidate}" ]]; then php_bin="${candidate}"; break; fi
+done
+php_bin="${php_bin:-php}"
+
+"${php_bin}" -r "
+require '${PLUGIN_DIR}/include/Autostart.php';
+foreach (staxx_autostart_create_missing() as \$line) echo date('Y-m-d H:i:s').' '.\$line.\"\n\";
+" >> "${LOG}" 2>&1 || true

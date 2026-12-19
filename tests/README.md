@@ -115,6 +115,7 @@ Four rules run through the whole set:
 | `adopt` | Whether a compose file may be written into a folder that already exists, when the caller claims adoption of a fileless one | `STORE_ROOT` |
 | `archive_images` | PLAN_181 Part B — an archived stack's own (repo, digest) pairs, read from its record before its folder is touched, and the keep-set screen that runs before any Docker call | `STORE_ROOT` at `/tmp` |
 | `autostart` | The bridge to Unraid's boot-start list | `STAXX_AUTOSTART_FILE` at `/tmp` |
+| `stop_and_boot` | PLAN_263: Stop is `compose stop` (never `down`), the boot pass's choice of containers to create, Remove clearing boot lines | `STAXX_AUTOSTART_FILE` at `/tmp`; no Docker |
 | `backup` | Whether the store is named in the Appdata Backup plugin's extras list, against the real installed file | `STORE_ROOT` |
 | `backup_skips` | PLAN_260: the rule that suggests the `/mnt/user` spelling for an app folder Appdata Backup skips, and the line-by-line rewrite of a pool path in compose text; pure functions only | nothing |
 | `bootcopy` | The shelf of compose copies on the flash drive: the copy after every save, the case-clash refusal, removal and restore | `STORE_ROOT` |
@@ -130,6 +131,7 @@ Four rules run through the whole set:
 | `devices` | The two compose readers behind the device badge and the GPU column: device paths, reservations, runtime and gpus keys | — |
 | `export` | The export route — placeholders, redaction, and the job that packs a bundle | `STORE_ROOT` (some cases) |
 | `expose` | Nginx Proxy Manager and Pi-hole (PLAN_176): certificate resolution, the proxy host payload's owned fields, the create/adopt/refusal plan built against in-memory hosts and records, and the plain-http refusal | store's own `config/staxx.cfg` (not the flash file) forced to `EXPOSE_ALLOW_INSECURE="no"`; live half **opt-in** `STAXX_EXPOSE_LIVE=1`, against whichever NPM/Pi-hole are already configured |
+| `expose_reconcile` | PLAN_262 - the pure parts of the always-apply proxy and DNS reconcile (`include/Expose.php`): the compose-file fingerprint (file plus override, size and mtime), the apply record's 30-entry cap, the past-tense step lines, and `expose.json` readers ignoring `_` keys | nothing - no network, no Docker, no store; works in a /tmp folder it removes |
 | `feedback` | PLAN_213 — the bug button's server half (include/Feedback.php) against a stand-in feedback board on a throwaway local `php -S`: connecting (pending, then connected once), the token file's mode 600, a non-image upload refused, the card and its footer, 401 ending the connection and 429 passing the board's message on, Disconnect, and no reply ever carrying the token or pairing secret | — (points its own board address and connection file at `/tmp`; never touches the real store) |
 | `files` | The companion-file helpers and the archive confirmation | `STORE_ROOT` |
 | `handover` | Handover targets, the set-aside name, the state file's round trip, the script text, every refusal | — |

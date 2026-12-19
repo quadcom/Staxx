@@ -84,6 +84,7 @@ The first chip on a stack or container row.
 | <img src="../images/guide/marks-state-stopped.png" alt="Grey, stop mark" width="200"> | Stopped, or never started from the file yet | Start it when you want it |
 | <img src="../images/guide/marks-state-inflight.gif" alt="Amber, dashed outline, circular arrow turning, a word such as Starting" width="200"> | A command you asked for is running right now | Wait, or press it to watch the log |
 | <img src="../images/guide/marks-state-failed.png" alt="Red, warning triangle" width="200"> | That command failed | Press it to read what happened |
+| <img src="../images/guide/marks-state-boot-missing.png" alt="Amber, warning triangle" width="200"> | Set to start at boot, but its containers are missing | Start it to create them. StaXX also creates them by itself at the next boot |
 | <img src="../images/guide/marks-state-needs-fix.png" alt="Red, wrench mark" width="200"> | Docker Compose cannot read this stack's file, so it cannot start | Press it to open the file at the problem |
 
 When a start fails with the red warning triangle, press it and read the end of the log. If it says an
@@ -185,8 +186,8 @@ All three reasons below show the same chip. Hover it to see which one you have.
 
 ![An expanded folder on the stack list; the jellyfin-demo row's Services column reads jellyfin with a red DNS mark and requests with a grey DNS mark](../images/guide/marks-dnsmark-row.png)
 
-A small **DNS** mark beside a service's name in the Services column, shown when that service has a
-domain name set in its Proxy and DNS section. See [Proxy and DNS](proxy-and-dns.md).
+A small **DNS** mark beside a service's name in the Services column, and beside that container's own
+name in an open stack, shown when that service has a domain name set in its Proxy and DNS section. See [Proxy and DNS](proxy-and-dns.md).
 
 | Colour | Meaning | Hovering shows |
 |---|---|---|

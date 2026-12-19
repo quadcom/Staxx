@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.08.00">
+<!ENTITY version              "00.08.01">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "053fea8c011f8224c8200d9b7f6b59ba">
-<!ENTITY packageSHA256        "1d8d2633a565e41434515701406d9170b58c1e02a6a5fc96e2464c89d3c43197">
+<!ENTITY packageMD5           "725dd537af0246f406cebed0183abd3e">
+<!ENTITY packageSHA256        "64900879e589782d64d1024f671a20e4d73f829527c983ad12583ff2de4bc2dc">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -37,6 +37,14 @@
 >
 
 <CHANGES>
+###00.08.01
+- Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
+- At boot, StaXX now starts every stack set to start at boot even when its containers are missing: it creates them again and sends a notification naming them. Until then, such a stack shows an amber mark on its row.
+- Removing a stack now also takes it off Unraid's start-at-boot list.
+- Scan stored images no longer lists an image as used by no stack when the stack names it without a version tag, or with docker.io/ in front.
+- Proxy and DNS settings now always take effect, however the stack's file was changed: saving in StaXX, editing the file by hand, or another tool writing it. StaXX applies them within about a minute, and again whenever the stack starts, without asking first. Removing an app's proxy and DNS settings from the file removes the entries StaXX made for it, and changing the domain or turning DNS off removes the old ones. Each change, with when and why it happened, is listed under Recent changes in the app's Proxy and DNS section, and a failure also sends an Unraid notification.
+- In a stack with several apps, the app that carries the proxy and DNS now shows the DNS mark on its own row too, not only in the stack's list of apps.
+- In the editor, the Nginx Proxy Manager line no longer says "Not set" for an app on a network its own stack creates. It now shows the address the proxy forwards to.
 ###00.08.00
 - The Scan stored images window now shows how much room Docker's build cache takes, the copies Docker keeps each time it builds an app, and has a Clear build cache button that clears either the parts older than 7 days or everything not in use. StaXX also clears build cache older than 7 days by itself every Sunday morning, and after a Rebuild the log says how to clear it straight away.
 - The Is StaXX in your backup? window now also lists app folders the Appdata Backup plugin skips because they are written by their drive's own path, such as /mnt/cache/appdata/app instead of /mnt/user/appdata/app. A Fix and apply button changes the path in the stack's file and restarts the stack, and the change can be undone from the stack's history. A notice on the stack list says when there are any.
@@ -560,7 +568,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.08.00-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.08.01_dev20261219b-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>

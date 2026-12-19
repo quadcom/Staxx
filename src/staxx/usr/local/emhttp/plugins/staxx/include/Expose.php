@@ -300,9 +300,14 @@ function staxx_pihole_is_v6(string $version): bool {
 /* ==================================================================== B4 ==
  * PLAN_176 build plan B4 — check and apply. Everything below reads a
  * service's `x-unraid.expose` block, decides what NPM and Pi-hole should
- * hold for it, and (only for expose-apply) makes it so. See the plan's
+ * hold for it, and (when asked to apply) makes it so. See the plan's
  * "Entries that already exist" section — that text plus this comment block
  * together are the spec these functions follow.
+ *
+ * Whatever a stack's file says is applied, by any route: a save in StaXX,
+ * a change made outside it (the app watch notices), a start, or the Apply
+ * button. staxx_expose_reconcile() is the one place all four meet, and it
+ * records every apply in the stack's .staxx/expose-log.json.
  *
  * The two tools are independent (PLAN_238): `enabled` is the Nginx host's
  * switch and `dns` is the Pi-hole record's, in any combination. A record
@@ -318,21 +323,37 @@ function staxx_expose_json_path(string $rel): string {
   return staxx_record_dir($rel).'/expose.json';
 }
 
-/**
- * Per service: {domain, npm_id, dns_ip} as last applied. Best-effort like
- * every other file under .staxx — a missing or hand-mangled file reads as
- * "nothing applied yet", never an error.
- */
-function staxx_expose_json_read(string $rel): array {
+/** The whole file, reserved `_` keys included; [] when missing or mangled. */
+function staxx_expose_json_raw(string $rel): array {
   $raw  = @file_get_contents(staxx_expose_json_path($rel));
   $data = $raw !== false ? json_decode($raw, true) : null;
   return is_array($data) ? $data : [];
 }
 
-/** Same rename-into-place pattern as staxx_update_state_save() (Updates.php). */
+/**
+ * Per service: {domain, npm_id, dns_ip} as last applied. Best-effort like
+ * every other file under .staxx — a missing or hand-mangled file reads as
+ * "nothing applied yet", never an error. Keys starting with `_` are StaXX's
+ * own bookkeeping (`_fingerprint`), not services, so they are left out; no
+ * service name can start with one in a way that matters here.
+ */
+function staxx_expose_json_read(string $rel): array {
+  return staxx_expose_services_only(staxx_expose_json_raw($rel));
+}
+
+/** $data without its `_` bookkeeping keys. Pure. */
+function staxx_expose_services_only(array $data): array {
+  return array_filter($data, fn($k) => strncmp((string)$k, '_', 1) !== 0, ARRAY_FILTER_USE_KEY);
+}
+
+/** Same rename-into-place pattern as staxx_update_state_save() (Updates.php).
+ * The `_` bookkeeping keys already on disk survive a write that does not name them. */
 function staxx_expose_json_write(string $rel, array $data): bool {
   $dir = staxx_record_dir($rel);
   if (!is_dir($dir) && !@mkdir($dir, 0700, true)) return false;
+  foreach (staxx_expose_json_raw($rel) as $k => $v) {
+    if (strncmp((string)$k, '_', 1) === 0 && !array_key_exists($k, $data)) $data[$k] = $v;
+  }
   $encoded = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
   if ($encoded === false) return false;
   return staxx_atomic_write(staxx_expose_json_path($rel), $encoded);
@@ -1007,7 +1028,7 @@ function staxx_expose_apply_step(
  *
  * A service whose address Docker has not handed out yet (staxx_expose_target()
  * 'assigned') gets `waiting` rather than steps or a refusal: it is not wrong,
- * it is early, and staxx_expose_sync_started() fills it in after the start.
+ * it is early, and the reconcile after the start fills it in.
  *
  * @param string[] $only when not empty, only these services are worked on
  * @return array<string, array{steps?:array, refusal?:string, waiting?:string, http2Now:?bool}>
@@ -1215,73 +1236,277 @@ function staxx_expose_status(string &$err): array {
   return $out;
 }
 
-/**
- * The exposed services of a stack whose address Docker hands out at start:
- * macvlan/ipvlan with no fixed address in the file. Only these can move when
- * the app is recreated, so only these are re-applied after a start. Reads the
- * compose file and the network list; asks neither NPM nor Pi-hole nor the
- * containers.
- *
- * @return string[] service names
+/* ------------------------------------------------------------- reconcile --
+ * PLAN_262. Whatever a stack's compose file says about proxy and DNS is
+ * applied, however the file changed, and every apply is written down.
+ * Four things start it, each with its own label in the record:
+ *   'saved in StaXX'              staxx_save_stack(), detached
+ *   'file changed outside StaXX'  the app watch's once-a-minute look
+ *   'stack started'               the after-start step of a start job
+ *   'Apply pressed'               the Status row's Apply button
  */
-function staxx_expose_assigned_services(string $rel): array {
-  if (!staxx_valid_path($rel)) return [];
+
+const STAXX_EXPOSE_LOG_KEEP = 30;
+
+/** Is there anything to apply to: Nginx Proxy Manager or Pi-hole set up? */
+function staxx_expose_configured(): bool {
+  $cfg = staxx_cfg();
+  return trim((string)($cfg['NPM_URL'] ?? '')) !== '' || staxx_pihole_url() !== '';
+}
+
+/**
+ * Name, size and modification time of each compose file (main, then override),
+ * the cheap "did the file change" mark. Stat calls only; '' for no files.
+ *
+ * @param string[] $files staxx_compose_files()
+ */
+function staxx_expose_files_fingerprint(array $files): string {
+  if ($files === []) return '';
+  clearstatcache();
+  $parts = [];
+  foreach ($files as $f) {
+    $st = @stat($f);
+    $parts[] = basename($f).':'.($st ? $st['size'].':'.$st['mtime'] : 'missing');
+  }
+  return implode('|', $parts);
+}
+
+/** Does a compose file (or its override) look like it carries an expose block? A text test, so no compose call. */
+function staxx_expose_files_mention(array $files): bool {
+  foreach ($files as $f) {
+    $body = @file_get_contents($f);
+    if ($body !== false && preg_match('/\bdomain\s*:/', $body)) return true;
+  }
+  return false;
+}
+
+/** Is there proxy or DNS work for this stack: an exposed service in its file, or entries StaXX made for it? */
+function staxx_expose_has_work(string $rel): bool {
+  if (!staxx_valid_path($rel) || !staxx_expose_configured()) return false;
+  if (staxx_expose_json_read($rel) !== []) return true;
+  $file = staxx_find_compose_file(staxx_stack_dir($rel));
+  if ($file === '') return false;
+  foreach (staxx_compose_meta($file)['services'] as $svc) {
+    if (staxx_expose_config($svc['x']) !== null) return true;
+  }
+  return false;
+}
+
+function staxx_expose_log_path(string $rel): string {
+  return staxx_record_dir($rel).'/expose-log.json';
+}
+
+/** The stack's apply record, oldest first; only the newest $last when given. Never an error. */
+function staxx_expose_log_read(string $rel, int $last = 0): array {
+  $raw  = @file_get_contents(staxx_expose_log_path($rel));
+  $data = $raw !== false ? json_decode($raw, true) : null;
+  $log  = is_array($data) ? array_values($data) : [];
+  return $last > 0 ? array_slice($log, -$last) : $log;
+}
+
+/** One entry added to a log, the oldest dropped past STAXX_EXPOSE_LOG_KEEP. Pure. */
+function staxx_expose_log_add(array $log, array $entry): array {
+  $log[] = $entry;
+  return array_slice(array_values($log), -STAXX_EXPOSE_LOG_KEEP);
+}
+
+function staxx_expose_log_append(string $rel, string $trigger, array $lines, bool $ok): void {
+  $dir = staxx_record_dir($rel);
+  if (!is_dir($dir) && !@mkdir($dir, 0700, true)) return;
+  $log = staxx_expose_log_add(staxx_expose_log_read($rel), [
+    'time' => time(), 'trigger' => $trigger, 'lines' => array_values($lines), 'ok' => $ok,
+  ]);
+  $json = json_encode($log, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+  if ($json !== false) staxx_atomic_write(staxx_expose_log_path($rel), $json);
+}
+
+/** What a finished step did, in the past tense; '' for a step that changed nothing. */
+function staxx_expose_step_done_line(array $step, string $domain): string {
+  $words = [
+    'npm create'     => 'Created the proxy entry for %s.',
+    'npm adopt'      => 'Took over the existing proxy entry for %s.',
+    'npm update'     => 'Updated the proxy entry for %s.',
+    'npm enable'     => 'Switched the proxy entry for %s back on.',
+    'npm disable'    => 'Switched off the proxy entry for %s.',
+    'pihole create'  => 'Added the Pi-hole DNS name %s.',
+    'pihole replace' => 'Changed the Pi-hole DNS name %s.',
+  ];
+  $key = ($step['target'] ?? '').' '.($step['op'] ?? '');
+  return isset($words[$key]) ? sprintf($words[$key], $domain) : '';
+}
+
+/**
+ * Make Nginx Proxy Manager and Pi-hole match one stack's file, and write down
+ * what was done: every service with an expose block is created or updated
+ * (staxx_expose_run), and the entries expose.json holds for a service whose
+ * block is gone are removed. Two triggers never run at once for a stack (a
+ * lock per stack). Does nothing when neither tool is set up.
+ *
+ * Returns plain sentences: what changed, what failed, and what waits for the
+ * app to start. The record gets an entry only when something changed or
+ * failed; a failure also raises one Unraid notification. The file's
+ * fingerprint is stored afterwards so the app watch can tell a later change.
+ *
+ * @param array  $services set to staxx_expose_run()'s per-service result
+ * @param string $runErr   set to that run's whole-stack error, '' when none
+ * @return string[]
+ */
+function staxx_expose_reconcile(string $rel, string $trigger, array &$services = [], string &$runErr = ''): array {
+  $services = []; $runErr = '';
+  if (!staxx_valid_path($rel) || !staxx_expose_configured()) return [];
   $file = staxx_find_compose_file(staxx_stack_dir($rel));
   if ($file === '') return [];
+
+  staxx_private_dir(STAXX_EXPOSE_TMP);
+  $lock = @fopen(STAXX_EXPOSE_TMP.'/reconcile-'.md5($rel).'.lock', 'c');
+  if ($lock) flock($lock, LOCK_EX);
+  try {
+    return staxx_expose_reconcile_locked($rel, $trigger, $file, $services, $runErr);
+  } finally {
+    if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
+  }
+}
+
+/**
+ * What the last-applied records hold that the current configs no longer want,
+ * for services that still have an expose block: a different domain removes the
+ * old proxy host and Pi-hole name; DNS now off removes only the Pi-hole name.
+ * (A block that is gone altogether is handled separately.) Pure.
+ *
+ * @param array $records service => {domain, npm_id, dns_ip}
+ * @param array $configs service => staxx_expose_config() result
+ * @return array[] [service, npmChoice, dnsChoice, 'domain'|'dns-off']
+ */
+function staxx_expose_stale_entries(array $records, array $configs): array {
   $out = [];
-  foreach (staxx_compose_meta($file)['services'] as $name => $svc) {
-    if (staxx_expose_config($svc['x']) === null || (string)($svc['fixedIp'] ?? '') !== '') continue;
-    if (in_array(staxx_expose_net_driver($svc), ['macvlan', 'ipvlan'], true)) $out[] = (string)$name;
+  foreach ($records as $svc => $rec) {
+    if (!isset($configs[$svc])) continue;
+    $old = (string)($rec['domain'] ?? '');
+    if ($old !== '' && $old !== (string)$configs[$svc]['domain']) $out[] = [$svc, 'delete', 'delete', 'domain'];
+    elseif (empty($configs[$svc]['dns']) && (string)($rec['dns_ip'] ?? '') !== '') $out[] = [$svc, 'keep', 'delete', 'dns-off'];
   }
   return $out;
 }
 
-/** Cheap check for the job launcher: is there anything for
- * staxx_expose_sync_started() to do for this stack? */
-function staxx_expose_has_assigned(string $rel): bool {
-  $cfg = staxx_cfg();
-  if (trim((string)($cfg['NPM_URL'] ?? '')) === '' && staxx_pihole_url() === '') return false;
-  return staxx_expose_assigned_services($rel) !== [];
+/** The body of staxx_expose_reconcile(), run holding the stack's lock. */
+function staxx_expose_reconcile_locked(string $rel, string $trigger, string $file, array &$services, string &$runErr): array {
+  $fp = staxx_expose_files_fingerprint(staxx_compose_files($file));
+  // Another trigger got here first and already dealt with this very file.
+  if ($trigger === 'file changed outside StaXX'
+      && (string)(staxx_expose_json_raw($rel)['_fingerprint'] ?? '') === $fp) return [];
+
+  $changed = []; $failed = []; $notes = [];
+  $metaErr = null;
+  $meta = staxx_compose_meta($file, $metaErr);
+  if (empty($meta['ok'])) {
+    // Nothing is removed from a file that cannot be read: it may be half-edited.
+    $first = explode("\n", trim((string)($meta['error'] ?? $metaErr ?? '')))[0];
+    $failed[] = 'The compose file could not be read, so the proxy and DNS entries were left as they were'.($first !== '' ? ': '.$first : '.');
+  } else {
+    $configs = [];
+    foreach ($meta['services'] as $svcName => $svc) {
+      $c = staxx_expose_config($svc['x']);
+      if ($c !== null) $configs[$svcName] = $c;
+    }
+
+    foreach (staxx_expose_json_read($rel) as $svcName => $rec) {
+      if (isset($configs[$svcName])) continue;
+      $domain = (string)($rec['domain'] ?? $svcName);
+      $rErr = '';
+      $res = staxx_expose_remove($rel, (string)$svcName, 'delete', 'delete', $rErr);
+      if ($rErr !== '') { $failed[] = 'Could not remove the entries for '.$domain.': '.$rErr; continue; }
+      $r = $res[$svcName] ?? [];
+      $did = false; $bad = '';
+      foreach (['npm' => 'proxy entry', 'dns' => 'DNS name'] as $k => $what) {
+        if (!isset($r[$k])) continue;
+        if (!empty($r[$k]['ok'])) $did = true;
+        else $bad = 'Could not remove the '.$what.' for '.$domain.': '.(($r[$k]['error'] ?? '') !== '' ? $r[$k]['error'] : 'unknown error');
+      }
+      if ($bad !== '') $failed[] = $bad;
+      elseif ($did) $changed[] = 'Removed the proxy entry and DNS name for '.$domain.', which the file no longer asks for.';
+    }
+
+    // A changed domain or DNS switched off leaves entries behind that the run
+    // below never plans a step for, so they are taken out first.
+    foreach (staxx_expose_stale_entries(staxx_expose_json_read($rel), $configs) as [$svcName, $npmChoice, $dnsChoice, $why]) {
+      $rec = staxx_expose_json_read($rel)[$svcName] ?? [];
+      $old = (string)($rec['domain'] ?? $svcName);
+      $rErr = '';
+      $res = staxx_expose_remove($rel, (string)$svcName, $npmChoice, $dnsChoice, $rErr);
+      if ($rErr !== '') { $failed[] = 'Could not remove the old entries for '.$old.': '.$rErr; continue; }
+      $r = $res[$svcName] ?? [];
+      $bad = '';
+      foreach (['npm' => 'proxy entry', 'dns' => 'DNS name'] as $k => $what) {
+        if (isset($r[$k]) && empty($r[$k]['ok'])) $bad = 'Could not remove the old '.$what.' for '.$old.': '.(($r[$k]['error'] ?? '') !== '' ? $r[$k]['error'] : 'unknown error');
+      }
+      if ($bad !== '') { $failed[] = $bad; continue; }
+      if ($r === []) continue;
+      $changed[] = $why === 'domain'
+        ? 'Removed the proxy entry and DNS name for '.$old.' because the domain changed to '.$configs[$svcName]['domain'].'.'
+        : 'Removed the old Pi-hole DNS name '.$old.' because DNS is now off.';
+    }
+
+    if ($configs !== []) {
+      $services = staxx_expose_run($rel, true, $runErr);
+      if ($runErr !== '') $failed[] = $runErr;
+      foreach ($services as $svcName => $r) {
+        $domain = $configs[$svcName]['domain'] ?? (string)$svcName;
+        if (isset($r['refusal'])) { $failed[] = $domain.': '.$r['refusal']; continue; }
+        if (isset($r['waiting'])) { $notes[] = $domain.' is not running yet, so its address was not set.'; continue; }
+        foreach ($r['steps'] ?? [] as $step) {
+          if (empty($step['done'])) {
+            $failed[] = 'Could not set up '.$domain.': '.(($step['error'] ?? '') !== '' ? $step['error'] : $step['text']);
+            break;
+          }
+          $line = staxx_expose_step_done_line($step, $domain);
+          if ($line !== '') $changed[] = $line;
+        }
+      }
+    }
+  }
+
+  // Stored last, from what was read first: a file edited while this ran
+  // differs from it, so the watch looks again.
+  staxx_expose_json_write($rel, staxx_expose_json_read($rel) + ['_fingerprint' => $fp]);
+
+  if ($changed || $failed) staxx_expose_log_append($rel, $trigger, array_merge($changed, $failed), $failed === []);
+  if ($failed) {
+    // Same low-level call the webhook failure message uses.
+    if (!function_exists('staxx_update_notify')) require_once __DIR__.'/UpdateRun.php';
+    staxx_update_notify('StaXX could not apply proxy and DNS', $rel.' ('.$trigger.'): '.$failed[0], '', '', 'warning');
+  }
+  return array_merge($changed, $failed, $notes);
+}
+
+/** Start a reconcile that outlives this request (a save must not wait on Nginx or Pi-hole). */
+function staxx_expose_reconcile_start(string $rel, string $trigger): void {
+  if (!staxx_expose_configured()) return;
+  staxx_detach(staxx_php_bin().' '.escapeshellarg(STAXX_ROOT.'/scripts/expose-sync').' '
+    .escapeshellarg($rel).' '.escapeshellarg($trigger), '/dev/null');
 }
 
 /**
- * After StaXX starts a stack: apply the Nginx/Pi-hole steps of the services
- * whose address Docker just assigned, now that the live address is known.
- * Every other service is left alone, so a "Not now" at Save is never
- * overridden by a start. Returns one plain sentence per service for the job
- * log; empty when there was nothing to do.
- *
- * @return string[]
+ * The app watch's look, once a minute: start a reconcile for each stack whose
+ * compose file or override differs from the fingerprint stored at its last
+ * one. A stack with a record is compared by stat alone; one without is read as
+ * text for an expose block, so the compose command is never run here. Returns
+ * how many were started.
  */
-function staxx_expose_sync_started(string $rel): array {
-  $only = staxx_expose_assigned_services($rel);
-  if ($only === []) return [];
-
-  $err = '';
-  $res = staxx_expose_run($rel, true, $err, $only);
-  if ($err !== '') return ['Proxy and DNS: '.$err];
-
-  $configs = staxx_expose_configs()[$rel] ?? [];
-  $lines = [];
-  foreach ($res as $svcName => $r) {
-    $domain = $configs[$svcName]['domain'] ?? $svcName;
-    if (isset($r['refusal'])) { $lines[] = 'Proxy and DNS: '.$domain.': '.$r['refusal']; continue; }
-    if (isset($r['waiting'])) {
-      $lines[] = 'Proxy and DNS: '.$domain.' is not running yet, so its address was not set.';
+function staxx_expose_watch(): int {
+  if (!staxx_expose_configured()) return 0;
+  $started = 0;
+  foreach (staxx_stack_compose_map() as $rel => $file) {
+    if ($file === '') continue;
+    $files = staxx_compose_files($file);
+    if (is_file(staxx_expose_json_path($rel))) {
+      if ((string)(staxx_expose_json_raw($rel)['_fingerprint'] ?? '') === staxx_expose_files_fingerprint($files)) continue;
+    } elseif (!staxx_expose_files_mention($files)) {
       continue;
     }
-    $failed = null;
-    foreach ($r['steps'] ?? [] as $step) if (empty($step['done'])) { $failed = $step; break; }
-    if ($failed !== null) {
-      $lines[] = 'Proxy and DNS: '.$domain.' could not be set up: '.($failed['error'] !== '' ? $failed['error'] : $failed['text']);
-      continue;
-    }
-    $t = staxx_expose_target($rel, $svcName, $tErr);
-    $lines[] = !empty($configs[$svcName]['enabled']) && $t !== null && $t['port'] !== null
-      ? 'Proxy and DNS: '.$domain.' now forwards to '.$t['host'].':'.$t['port'].'.'
-      : 'Proxy and DNS: '.$domain.' now points at '.($t['host'] ?? '').'.';
+    staxx_expose_reconcile_start((string)$rel, 'file changed outside StaXX');
+    $started++;
   }
-  return $lines;
+  return $started;
 }
 
 /**

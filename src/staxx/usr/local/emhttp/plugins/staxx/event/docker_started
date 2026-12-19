@@ -1,0 +1,12 @@
+#!/bin/bash
+# StaXX — runs when Unraid reports the Docker service has started.
+#
+# emhttp waits for an event script to return, so this only hands the real work
+# to scripts/boot-start, detached, and exits at once.
+#
+# Copyright 2026, StaXX contributors. GPL-2.0.
+
+PLUGIN_DIR="/usr/local/emhttp/plugins/staxx"
+
+setsid nohup "${PLUGIN_DIR}/scripts/boot-start" >/dev/null 2>&1 < /dev/null &
+exit 0

@@ -1302,15 +1302,6 @@
    * it. Cleared whenever the editor opens a stack, beside sectionsOpen. */
   var sectionOn = {};
 
-  /* PLAN_176 — services whose proxy and DNS entries are removed on the next
-   * save, as exposePendingRemove[service] = true. Set by confirmExposeRemove()
-   * once its confirm is accepted; the block is cleared from the model there
-   * and then, but the server-side expose-remove call waits for save so a
-   * stack that is never saved (or reverted with Undo before the block is
-   * gone again) never touches Nginx Proxy Manager or Pi-hole. Cleared
-   * whenever the editor opens a stack, beside sectionsOpen. */
-  var exposePendingRemove = {};
-
   /* PLAN_176 B3b — which GROUPS heads are collapsed, a page preference like
    * sectionOn just above but persisted (localStorage, not cleared per
    * stack/service): collapsing Ports stays collapsed for every service until
@@ -1698,9 +1689,9 @@
                                 // sends it back so the server can refuse a write that would
                                 // overwrite a change made elsewhere since (see PLAN_60 3.1)
   var serviceRenamed = false;  // a pencil rename happened this session — offer a recreate after save
-  var exposeAtOpen = null;  // PLAN_176 B5 — exposeSnapshot() taken right after this editor's first
-                             // reparse(); save() diffs the current snapshot against this to decide
-                             // whether the proxy-and-DNS confirm flow is worth running at all
+  var exposeAtOpen = false; // PLAN_176 B5 — whether the file had an expose block when this editor
+                             // opened; a save that removes the last one still looks at what the
+                             // server did about it
 
   // PLAN_84 phase 5 — "fill in this stack's details". detailSeen tracks which
   // image (tag stripped) has already been looked up for each service THIS
@@ -5270,6 +5261,23 @@
   // will be true after Save. which: 'npm' (domain -> app address:port) or
   // 'dns' (domain -> Nginx's address, or the app's when Nginx is off).
   // Returns HTML, '' when there is nothing to show yet.
+  // Docker's key in the network list for a network the file names: the name
+  // itself (an external or fixed-name network) or "<project>_<name>" (one the
+  // stack creates). The project is the file's top-level name: when it sets one,
+  // else the stack folder's leaf lowercased with everything outside
+  // [a-z0-9_-] removed — the same rule as staxx_project_name() in PHP.
+  // '' when Docker's list has neither.
+  function dockerNetKey(name) {
+    if (!name) return '';
+    if (name in netDriver) return name;
+    var proj = '', top = MODEL && MODEL.doc && MODEL.doc.root && MODEL.doc.root.kind === 'map'
+      ? MODEL.doc.root.pairs['name'] : null;
+    if (top && top.value && top.value.kind === 'scalar') proj = String(top.value.value);
+    if (!proj && openedName) proj = openedName.slice(openedName.lastIndexOf('/') + 1);
+    proj = proj.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    return proj && (proj + '_' + name) in netDriver ? proj + '_' + name : '';
+  }
+
   function exposeWhereHtml(svcName, which) {
     if (!MODEL) return '';
     var domain = '', port = '', fixed = '', netName = '', mode = '', rows = [];
@@ -5288,10 +5296,8 @@
     // on a private bridge network is never one to send people to, so it no
     // longer wins just by being written first.
     var ticked = webuiNetOf(MODEL.doc, svcName), lanDriver = function (n) {
-      // Docker's name for a network the stack creates carries the project
-      // prefix, but those are never macvlan/ipvlan here, so the file's name
-      // is the right key for every network this test cares about.
-      return netDriver[n] === 'macvlan' || netDriver[n] === 'ipvlan';
+      var d = netDriver[dockerNetKey(n)];
+      return d === 'macvlan' || d === 'ipvlan';
     };
     var pick = rows.filter(function (r) { return ticked && r.name === ticked; })[0]
       || rows.filter(function (r) { return r.ip && lanDriver(r.name); })[0]
@@ -5299,7 +5305,7 @@
       || rows[0];
     if (pick) {
       netName = pick.name;
-      if (pick.ip && (lanDriver(pick.name) || !(pick.name in netDriver))) fixed = pick.ip;
+      if (pick.ip && (lanDriver(pick.name) || !dockerNetKey(pick.name))) fixed = pick.ip;
     }
     if (!domain) return '';
     var parts = exposeParts(svcName);
@@ -5321,13 +5327,13 @@
     // counts like an attached one.
     var kind = netKindOfService(svcName);
     if (kind !== 'other' && mode && mode !== 'host' && !/^(container|service):/.test(mode)
-        && (netDriver[mode] === 'macvlan' || netDriver[mode] === 'ipvlan')) {
+        && (netDriver[dockerNetKey(mode)] === 'macvlan' || netDriver[dockerNetKey(mode)] === 'ipvlan')) {
       kind = 'other';
       netName = mode;
     }
     // A network Docker does not have yet (the list has loaded and does not
     // name it) gives no address to show, whatever kind it will turn out to be.
-    if (!fixed && netName && netLoaded && !(netName in netDriver)) {
+    if (!fixed && netName && netLoaded && !dockerNetKey(netName)) {
       return arrow + notSet(EXPOSE_TIP_NOADDR);
     }
     var addr = fixed, partial = false;
@@ -5338,7 +5344,7 @@
       if (!exposeWhere) return '';
       addr = (exposeWhere.live && exposeWhere.live[svcName]) || '';
       if (!addr) {
-        addr = partialAddress(netSubnet[netName]);
+        addr = partialAddress(netSubnet[dockerNetKey(netName)]);
         if (!addr) return arrow + notSet(EXPOSE_TIP_NOADDR);
         partial = true;
       }
@@ -5362,11 +5368,44 @@
   // save-time flow succeeds.
   var exposeCheckLoaded = false;
   var exposeCheckCache  = null;   // {svcName: {steps:[...]} | {refusal: '...'} | {waiting: '...'}}
+
+  // The server's record of what it did to the proxy and DNS for this stack
+  // (expose-log, newest last): the last three, newest first, one line each
+  // with the time, why it ran and what it did. A failed run is red, like a
+  // refusal in the Status row. '' when there is nothing to show.
+  var exposeLogCache = null;      // [{time, trigger, lines, ok}, …] | null until asked
+  function exposeLogHtml() {
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return (exposeLogCache || []).slice(-3).reverse().map(function (e) {
+      var d = new Date((e.time || 0) * 1000), pad = function (n) { return (n < 10 ? '0' : '') + n; };
+      var when = d.getDate() + ' ' + MON[d.getMonth()] + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      return '<div class="staxx-expose-logline' + (e.ok === false ? ' staxx-expose-logline--bad' : '') + '">' +
+             esc(when + ' — ' + (e.trigger || '') + ': ' + (e.lines || []).join(' ')) + '</div>';
+    }).join('');
+  }
+  function paintExposeLog() {
+    var html = exposeLogHtml();
+    document.querySelectorAll('[data-expose-log]').forEach(function (el) {
+      el.innerHTML = html;
+      el.closest('.staxx-fieldrow').hidden = !html;
+    });
+  }
+  // Resolves with the entries (also when the answer is unusable: []).
+  function loadExposeLog() {
+    if (!openedName) return Promise.resolve([]);
+    return call('expose-log', { name: openedName }).then(function (r) {
+      exposeLogCache = (r && r.ok && Array.isArray(r.log)) ? r.log : [];
+      paintExposeLog();
+      return exposeLogCache;
+    }).catch(function () { return []; });
+  }
+
   function loadExposeCheck() {
     // A brand-new, unsaved stack has no compose file on disk yet for
     // expose-check to read — nothing to ask until the first save.
     if (exposeCheckLoaded || !openedName) return;
     exposeCheckLoaded = true;
+    loadExposeLog();
     call('expose-check', { name: openedName }).then(function (r) {
       if (!r || !r.ok) return;
       exposeCheckCache = r.services || {};
@@ -5536,6 +5575,13 @@
       '<div class="staxx-fieldrow staxx-fieldrow--exposestatus">' +
         '<span class="staxx-fieldlabel">Status</span>' +
         '<div class="staxx-expose-status" data-expose-status="' + esc(svc.name) + '">' + exposeStatusHtml(svc.name) + '</div>' +
+      '</div>'
+    );
+    // Hidden until expose-log has something to say.
+    out.push(
+      '<div class="staxx-fieldrow staxx-fieldrow--exposestatus"' + (exposeLogHtml() ? '' : ' hidden') + '>' +
+        '<span class="staxx-fieldlabel">Recent changes</span>' +
+        '<div class="staxx-expose-log" data-expose-log>' + exposeLogHtml() + '</div>' +
       '</div>'
     );
     out.push(
@@ -10936,39 +10982,13 @@
     if (box) { box.focus(); box.select(); }
   }
 
-  // PLAN_176 B5 — every x-unraid.expose.* leaf across every service, read
-  // off MODEL.fields the same way exposeGroupHtml() reads them to draw the
-  // group — used both to capture exposeAtOpen (openEditor(), right after the
-  // first reparse()) and to see what save() is about to write. Raw field
-  // values, not the absent-means-true defaults exposeGroupHtml() applies:
-  // exposeChanged() below only cares whether the same key reads the same
-  // both times, not what it practically means.
-  function exposeSnapshot() {
-    var out = {};
-    if (!MODEL || !MODEL.fields) return out;
-    MODEL.fields.forEach(function (f) {
-      if (!f.service || f.target.indexOf('x-unraid.expose.') !== 0) return;
-      var key = f.target.slice('x-unraid.expose.'.length);
-      var val = (!f.absent && f.parts && f.parts.value) ? f.parts.value.value : undefined;
-      (out[f.service] = out[f.service] || {})[key] = val;
-    });
-    return out;
-  }
-
-  // True if any service's expose block reads differently now than it did
-  // when this editor opened (exposeAtOpen) — the one gate on whether save()
-  // bothers asking NPM/Pi-hole anything at all.
-  function exposeChanged() {
-    var before = exposeAtOpen || {}, after = exposeSnapshot();
-    var services = {};
-    Object.keys(before).forEach(function (s) { services[s] = true; });
-    Object.keys(after).forEach(function (s) { services[s] = true; });
-    return Object.keys(services).some(function (s) {
-      var b = before[s] || {}, a = after[s] || {};
-      var keys = {};
-      Object.keys(b).forEach(function (k) { keys[k] = true; });
-      Object.keys(a).forEach(function (k) { keys[k] = true; });
-      return Object.keys(keys).some(function (k) { return b[k] !== a[k]; });
+  // True when any service in the open file has an expose domain. A save of a
+  // stack that has one now, or had one when the editor opened (exposeAtOpen),
+  // is followed by a look at what the server did about it.
+  function hasExposeBlock() {
+    return !!MODEL && !!MODEL.fields && MODEL.fields.some(function (f) {
+      return f.service && f.target === 'x-unraid.expose.domain' && !f.absent && f.parts && f.parts.value &&
+             String(f.parts.value.value || '').trim() !== '';
     });
   }
 
@@ -11058,12 +11078,8 @@
   }
 
   // One <li> pair (proxy + DNS) for one service's removal choices — shared
-  // by runExposeRemovalFlow() (save-time: a cleared domain or DNS switched
-  // off) and removeStack()'s own archive dialog, which is why `showNpm`/
-  // `showDns` are asked for rather than assumed: a save-time DNS-off with the
-  // domain untouched has nothing for the NPM radios to decide (proxy is kept
-  // regardless), where archiving always offers both, one pair per exposed
-  // service.
+  // by removeStack()'s archive dialog, one pair per exposed service;
+  // `showNpm`/`showDns` say which of the two choices a caller offers.
   function exposeRemovalItemHtml(idx, domain, showNpm, showDns, npmDefault) {
     var out = '';
     if (showNpm) {
@@ -11086,157 +11102,48 @@
     return out;
   }
 
-  // PLAN_176 B5 — a cleared domain or a DNS switch turned off, caught by
-  // diffing exposeSnapshot() against exposeAtOpen the same way exposeChanged()
-  // does. Unlike an ordinary drift (handled by runExposeSaveFlow() below),
-  // staxx_expose_run() never sees these services at all once the domain is
-  // gone (staxx_expose_config() returns null with no domain), so the only way
-  // to offer anything to remove is expose.json's own last-applied record —
-  // which is exactly what expose-remove already reads, so nothing here needs
-  // to know npm_id/dns_ip itself. Resolves once every chosen removal (if any
-  // were confirmed) has been sent.
-  function runExposeRemovalFlow(stackName, stackLabel) {
-    var before = exposeAtOpen || {}, after = exposeSnapshot();
-
-    // Removal-on-save (Adrian, 2026-09-24) — a service confirmExposeRemove()
-    // already asked about needs no second question here: send expose-remove
-    // outright for each one whose block is still absent in the saved file,
-    // and leave it out of the ordinary cleared-domain dialog below. A block
-    // that is back (Undo, before save) means the removal never happened and
-    // is dropped silently — nothing to tell the server about.
-    var pendingCalls = [];
-    Object.keys(exposePendingRemove).forEach(function (svc) {
-      var a = after[svc] || {};
-      if (!!String(a.domain || '').trim()) return; // block came back — drop silently
-      pendingCalls.push(call('expose-remove', {
-        name: stackName, service: svc, npm: 'delete', dns: 'delete'
-      }).then(function (r) {
-        if (!r || !r.ok) failed('Proxy and DNS', (r && r.error) ||
-          'Could not reach Nginx Proxy Manager or Pi-hole to remove "' + svc + '" — check them by hand.');
-      }));
-    });
-    var pendingSvcs = exposePendingRemove;
-    exposePendingRemove = {};
-    var pendingDone = pendingCalls.length ? Promise.all(pendingCalls).then(loadExposeStatus) : Promise.resolve();
-
-    var removals = [];
-    Object.keys(before).forEach(function (svc) {
-      if (pendingSvcs[svc]) return; // handled above, unconditionally
-      var b = before[svc] || {}, a = after[svc] || {};
-      var hadDomain = !!String(b.domain || '').trim();
-      var hasDomain = !!String(a.domain || '').trim();
-      var hadDns = b.dns === 'true';
-      var hasDns = a.dns === 'true';
-      if (hadDomain && !hasDomain) {
-        removals.push({ service: svc, domain: b.domain, npm: true, dns: hadDns });
-      } else if (hadDomain && hasDomain && hadDns && !hasDns) {
-        removals.push({ service: svc, domain: b.domain, npm: false, dns: true });
-      }
-    });
-    if (!removals.length) return pendingDone;
-
-    var list = removals.map(function (r, i) {
-      return exposeRemovalItemHtml(i, r.domain, r.npm, r.dns, 'disable');
-    }).join('');
-
-    return pendingDone.then(function () {
-      return askConfirm({
-        title: 'Update the proxy and DNS for "' + stackLabel + '"?',
-        bodyHtml: '<p>Clearing a domain or turning DNS off means StaXX no longer keeps these in ' +
-          'step. Choose what happens to each:</p>' +
-          '<ul class="staxx-confirm-list staxx-confirm-list--expose">' + list + '</ul>' +
-          '<p>Switched off, the proxy entry keeps its settings in Nginx Proxy Manager, so it can be ' +
-          'switched back on there later.</p>',
-        goLabel: 'Apply',
-        cancelLabel: 'Not now',
-        danger: false
-      }).then(function (go) {
-        closeConfirm();
-        if (!go) return;
-        var calls = removals.map(function (r, i) {
-          var npmSel = confirmBody.querySelector('input[name="expose-npm-' + i + '"]:checked');
-          var dnsSel = confirmBody.querySelector('input[name="expose-dns-' + i + '"]:checked');
-          return call('expose-remove', {
-            name: stackName, service: r.service,
-            npm: r.npm ? (npmSel ? npmSel.value : 'disable') : 'keep',
-            dns: r.dns ? (dnsSel ? dnsSel.value : 'delete') : 'keep'
-          });
-        });
-        return Promise.all(calls).then(function (results) {
-          var problems = results.filter(function (r) { return !r || !r.ok; });
-          if (problems.length) failed('Proxy and DNS', 'Some of that could not be applied — check ' +
-            'Nginx Proxy Manager and Pi-hole by hand.');
-        });
-      });
-    });
-  }
-
-  // PLAN_176 B5 — what a service's own step (from expose-check/expose-apply)
-  // reads as one <li>: the target it names ("Nginx Proxy Manager" or
-  // "Pi-hole") and the step's own plain sentence.
-  function exposeStepLineHtml(step) {
-    return '<li><code>' + esc(step.target === 'npm' ? 'Nginx Proxy Manager' : 'Pi-hole') + '</code>' +
-           '<span class="staxx-confirm-meta">' + esc(step.text) + '</span></li>';
-  }
-
-  // PLAN_176 B5 — the editor's save(): once the file itself is safely saved
-  // and only if exposeChanged() said the block itself is different, this
-  // asks what StaXX would now do about it and, on Apply, does it.
-  // stackName/fingerprint are the just-saved file's own — expose-apply
-  // refuses if the file moved again since. Never blocks or undoes the save
-  // that already happened; "Not now" only means nothing further happens.
-  // After a save or an apply, both views of the entries are asked again: the
-  // editor's Status row and the stack list's DNS marks.
+  // After a save, expose views are asked again: the editor's Status row, the
+  // Recent changes list and the stack list's DNS marks.
   function refreshExposeViews() {
     exposeCheckLoaded = false;
     loadExposeCheck();
     loadExposeStatus();
   }
 
-  function runExposeSaveFlow(stackName, stackLabel, fingerprint) {
-    runExposeRemovalFlow(stackName, stackLabel).then(function () {
-      return call('expose-check', { name: stackName });
-    }).then(function (r) {
-      if (!r) return;
-      if (!r.ok) { failed('Proxy and DNS', r.error); return; }
-      var steps = [], refusals = [];
-      Object.keys(r.services || {}).forEach(function (svc) {
-        var entry = r.services[svc];
-        if (entry.refusal) { refusals.push(svc + ': ' + entry.refusal); return; }
-        (entry.steps || []).forEach(function (st) { if (st.op !== 'none') steps.push(st); });
-      });
-      if (refusals.length) failed('Proxy and DNS', refusals.join('  '));
-      if (!steps.length) { refreshExposeViews(); return; }
-
-      return askConfirm({
-        title: 'Update the proxy and DNS for "' + stackLabel + '"?',
-        bodyHtml: '<p>The stack is saved. StaXX will now make these changes:</p>' +
-          '<ul class="staxx-confirm-list staxx-confirm-list--expose">' +
-            steps.map(exposeStepLineHtml).join('') +
-          '</ul>' +
-          '<p>If you choose Not now, the stack stays saved and nothing else changes. The DNS ' +
-          'mark on the stack list will show red until this is done.</p>',
-        goLabel: 'Apply',
-        cancelLabel: 'Not now',
-        danger: false
-      }).then(function (go) {
-        closeConfirm();
-        if (!go) { refreshExposeViews(); return; }
-        return call('expose-apply', { name: stackName, fingerprint: fingerprint }).then(function (ar) {
-          if (!ar || !ar.ok) { failed('Proxy and DNS', (ar && ar.error) || 'Could not apply.'); return; }
-          var problems = [];
-          Object.keys(ar.services || {}).forEach(function (svc) {
-            var entry = ar.services[svc];
-            if (entry.refusal) { problems.push(svc + ': ' + entry.refusal); return; }
-            (entry.steps || []).forEach(function (st) {
-              if (st.done === false) problems.push(svc + ': ' + (st.error || st.text));
-            });
-          });
-          if (problems.length) failed('Proxy and DNS', problems.join('  '));
-          refreshExposeViews();
-        });
+  // Plain sentences for every refusal and failed step in an expose-apply
+  // reply's services map.
+  function exposeProblems(services) {
+    var problems = [];
+    Object.keys(services || {}).forEach(function (svc) {
+      var entry = services[svc];
+      if (entry.refusal) { problems.push(svc + ': ' + entry.refusal); return; }
+      (entry.steps || []).forEach(function (st) {
+        if (st.done === false) problems.push(svc + ': ' + (st.error || st.text));
       });
     });
+    return problems;
+  }
+
+  // The server starts the proxy and DNS apply by itself on every successful
+  // save, detached, so this never asks anything. It waits a moment for that
+  // run, refreshes the views (the Recent changes list shows what ran) and
+  // reads the server's log: a run that started with this save and failed is
+  // also raised as a popup.
+  // savedAt is the browser clock when the save's reply landed; entries from
+  // the 30 s before it still count, which absorbs a small clock difference.
+  function runExposeSaveFlow(stackName, savedAt) {
+    setTimeout(function () {
+      call('expose-log', { name: stackName }).then(function (r) {
+        // The Recent changes list shows what ran; the views are only
+        // redrawn if the editor still shows this stack.
+        if (openedName === stackName) refreshExposeViews();
+        var log = (r && r.ok && Array.isArray(r.log)) ? r.log : [];
+        var last = log[log.length - 1];
+        if (last && last.time >= savedAt - 30 && last.ok === false) {
+          failed('Proxy and DNS', (last.lines || []).join(' '));
+        }
+      });
+    }, 3000);
   }
 
   // PLAN_176 B3/B3b, removal-on-save (Adrian, 2026-09-24) — shared by the
@@ -11246,11 +11153,10 @@
   // ordinary stash would take the expose: block out of the file and leave
   // whatever StaXX made in Nginx Proxy Manager/Pi-hole behind unaccounted
   // for — so both go through one confirm-and-remove. Confirming here only
-  // clears the expose: block from the compose file and marks the service in
-  // exposePendingRemove; the actual expose-remove call is made by
-  // runExposeSaveFlow() once the file is saved and only if the block is
-  // still absent then, so closing the editor unsaved, or Undo bringing the
-  // block back, cancels the server-side removal without a second question.
+  // clears the expose: block from the compose file. The server deletes the
+  // proxy entry and Pi-hole name itself when the saved file lacks the block,
+  // so closing the editor unsaved, or Undo bringing the block back, leaves
+  // both untouched.
   // Resolves true if the block was removed, false if the confirm was
   // declined or the write failed — callers use that to decide whether a
   // tick box should go back.
@@ -11263,12 +11169,9 @@
     }).then(function (go) {
       if (!go) return false;
       closeConfirm();
-      exposePendingRemove[serviceName] = true;
-
       var ok = undoableEdit('removing "' + serviceName + '" from proxy and DNS',
         function () { return YAML.removeKey(MODEL.doc, MODEL, serviceName, ['x-unraid', 'expose']); },
         function () {
-          delete exposePendingRemove[serviceName];
           setYamlStatus('That could not be removed as it stands — edit it in the Compose view instead.');
         });
       if (!ok) return false;
@@ -11287,10 +11190,10 @@
     }
 
     // PLAN_176 B5 — the Status row's own Apply button, shown only once
-    // loadExposeCheck() found at least one ✗ line. Distinct from save()'s
-    // own confirm-and-apply flow: this one runs straight off what is already
-    // on disk (fingerprintAtOpen), with no confirm dialog of its own — the
-    // ✗ lines beside it already say what it is about to do.
+    // loadExposeCheck() found at least one ✗ line. Saving already applies
+    // by itself, so this is a retry after a failure: it runs straight off
+    // what is on disk (fingerprintAtOpen) with no confirm of its own — the
+    // ✗ lines beside it say what it will do.
     var exposeApplyBtn = event.target.closest('[data-expose-apply]');
     if (exposeApplyBtn && openedName) {
       exposeApplyBtn.disabled = true;
@@ -11300,6 +11203,8 @@
           exposeApplyBtn.disabled = false;
           return;
         }
+        var problems = exposeProblems(ar.services);
+        if (problems.length) failed('Proxy and DNS', problems.join('  '));
         refreshExposeViews();
       });
       return;
@@ -18647,7 +18552,6 @@
     // is exactly the same kind of leftover — findReset() below.
     sectionsOpen = {};
     sectionOn    = {};
-    exposePendingRemove = {};
     stackOpen    = false;
     netFoldOpen  = {};
     findReset();
@@ -18713,6 +18617,7 @@
     // lines. Re-asked below, once MODEL exists to draw "Checking…" into.
     exposeCheckLoaded = false;
     exposeCheckCache  = null;
+    exposeLogCache    = null;
     exposeWhereLoaded = false;
     exposeWhere       = null;
     // PLAN_261 — a secret shown once belongs to the editor session that made
@@ -18721,14 +18626,10 @@
     whState = { secrets: {}, log: [], loaded: false };
     reparse();
 
-    // PLAN_176 B5 — what the editor's own save() compares against once it
-    // succeeds, to know whether anything under x-unraid.expose changed at
-    // all and the confirm-and-apply flow is worth running. Taken here,
-    // straight after the reparse() that just built MODEL from what this
-    // editor opened with — never recomputed, so a later reparse (typing,
-    // undo, a structural edit) has no effect on what "changed since open"
-    // means.
-    exposeAtOpen = exposeSnapshot();
+    // PLAN_176 B5 — whether this file had an expose block when it opened,
+    // taken straight after the reparse() that built MODEL from it and never
+    // recomputed, so editing has no effect on it.
+    exposeAtOpen = hasExposeBlock();
 
     // PLAN_176 B5 — "when it checks": every editor open re-asks NPM/Pi-hole
     // for the whole list's marks, not only this stack's own status row, and
@@ -21373,20 +21274,17 @@
         var oldLeaf = openedName.slice(openedName.lastIndexOf('/') + 1);
 
         // PLAN_176 B5 — captured before finishSave()/renameThenFinish() below,
-        // which can closeEditor() and drop MODEL: exposeChanged()/exposeSnapshot()
-        // need the model exactly as this save left it, not whatever (or
-        // nothing) is open by the time the confirm dialog would show. The
-        // save itself is never blocked or undone by any of this — the flow
-        // only starts once the file is already safely on disk.
-        var exposeDirty = exposeChanged();
+        // which can closeEditor() and drop MODEL: hasExposeBlock() needs the
+        // model exactly as this save left it. The flow only starts once the
+        // file is already safely on disk, and never blocks or undoes the save.
+        var exposeDirty = exposeAtOpen || hasExposeBlock();
         var exposeName  = name;
-        var exposeLabel = leaf;
-        var exposeFingerprint = res.fingerprint || fingerprintAtOpen;
+        var exposeSavedAt = Date.now() / 1000;
 
         if (isNew || leaf === oldLeaf) { finishSave(name, thenStart, offerHandover, isNew); }
         else { renameThenFinish(name, leaf, thenStart); }
 
-        if (exposeDirty) runExposeSaveFlow(exposeName, exposeLabel, exposeFingerprint);
+        if (exposeDirty) runExposeSaveFlow(exposeName, exposeSavedAt);
       });
   }
 
@@ -21411,6 +21309,7 @@
   var BUSY_LABEL = {
     up:       'Starting…',
     down:     'Stopping…',
+    stop:     'Stopping…',
     restart:  'Restarting…',
     pull:     'Updating…',
     remove:   'Removing…',
@@ -21428,6 +21327,7 @@
   var FAIL_LABEL = {
     up:       'Start failed',
     down:     'Stop failed',
+    stop:     'Stop failed',
     restart:  'Restart failed',
     pull:     'Update failed',
     remove:   'Removal failed',
@@ -21441,6 +21341,7 @@
   var VERB_PAST = {
     up:       'started',
     down:     'stopped',
+    stop:     'stopped',
     restart:  'restarted',
     pull:     'updated',
     remove:   'removed',
@@ -22728,9 +22629,9 @@
         var c = known[kid.dataset.service];
 
         if (!c) {
-          // Stopping a stack REMOVES its containers — `compose down` is not
-          // `stop` — so a row with nothing behind it is the normal end state,
-          // not a missing reading.
+          // Stop keeps the containers, so a row with nothing behind it was
+          // never started, or was removed (Remove container, rename, archive):
+          // an empty state, not a missing reading.
           setData(kid, 'container', '');
           setData(kid, 'state', '');
           paintState(kid, res.notCreated || '', false, res.noAddress || '', false);
@@ -28503,7 +28404,7 @@
   // its own small map rather than a reuse of BUSY_LABEL (which is already
   // "-ing…", the wrong tense for a button).
   var VERB_LABEL = {
-    up: 'Start', down: 'Stop', restart: 'Restart',
+    up: 'Start', down: 'Stop', stop: 'Stop', restart: 'Restart',
     recreate: 'Recreate', update: 'Update', pull: 'Update',
     rebuild: 'Rebuild'
   };
@@ -33972,7 +33873,7 @@
       menuItem(running ? 'Restart' : 'Start', running ? 'refresh' : 'play',
                function () { run(name, running ? 'restart' : 'up', afterRun('up', name)); },
                { disabled: !CAN_RUN, hint: why });
-      menuItem('Stop', 'stop', function () { run(name, 'down', afterRun('down', name)); },
+      menuItem('Stop', 'stop', function () { run(name, 'stop', afterRun('stop', name)); },
                { disabled: !CAN_RUN || !running });
       // PLAN_177 — rebuilds every container in this stack from the file as it
       // stands now, the same command the editor's own Manage-tab Recreate
@@ -34221,7 +34122,7 @@
     }, { disabled: !CAN_RUN, hint: why });
 
     menuItem('Stop', 'stop', function () {
-      run(stack, 'down', afterRun('down', stack, service), service);
+      run(stack, 'stop', afterRun('stop', stack, service), service);
     }, { disabled: !CAN_RUN || !up });
 
     // PLAN_177 — rebuilds just this one container from the file as it stands
@@ -34387,7 +34288,7 @@
 
     menuItem('Start everything', 'play', function () { folderRun(id, 'up', name); },
              { disabled: !CAN_RUN });
-    menuItem('Stop everything', 'stop', function () { folderRun(id, 'down', name); },
+    menuItem('Stop everything', 'stop', function () { folderRun(id, 'stop', name); },
              { disabled: !CAN_RUN });
     menuSeparator();
 
@@ -34854,7 +34755,7 @@
         '</span>' +
         '<div class="staxx-buttons staxx-buttons--inline staxx-selectbar-wrap">' +
           '<button type="button" class="staxx-btn" data-bulk="up"' + disabled + '>' + esc('Start') + '</button>' +
-          '<button type="button" class="staxx-btn" data-bulk="down"' + disabled + '>' + esc('Stop') + '</button>' +
+          '<button type="button" class="staxx-btn" data-bulk="stop"' + disabled + '>' + esc('Stop') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="restart"' + disabled + '>' + esc('Restart') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="check"' + disabled + '>' + esc('Check for updates') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="update"' + disabled + '>' + esc('Update') + '</button>' +

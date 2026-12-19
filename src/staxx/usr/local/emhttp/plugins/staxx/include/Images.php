@@ -526,6 +526,33 @@ function staxx_images_keep_owners(): array {
 }
 
 /**
+ * An image reference spelled the way `docker images` lists it, so a stack's
+ * declared `image:` can be compared with a local `repo:tag`. Docker lists
+ * Hub images by their short name and always with a tag, while a compose file
+ * may say `excalidraw/excalidraw`, `docker.io/library/postgres:15` or
+ * `postgres`: without this, those never matched and an image a stack still
+ * names was offered for removal as unused. Strips quotes and spaces, drops
+ * the Docker Hub host and `library/` of an official image, and adds
+ * `:latest` when there is no tag and no digest. A digest is left alone.
+ */
+function staxx_image_ref_norm(string $ref): string {
+  $ref = trim($ref, " \t\r\n\"'");
+  if ($ref === '') return '';
+  foreach (['index.docker.io/', 'docker.io/'] as $host) {
+    if (strncmp($ref, $host, strlen($host)) === 0) { $ref = substr($ref, strlen($host)); break; }
+  }
+  if (strncmp($ref, 'library/', 8) === 0 && strpos(substr($ref, 8), '/') === false) $ref = substr($ref, 8);
+  if (strpos($ref, '@') === false) {
+    // A colon only starts a tag when it comes after the last slash;
+    // otherwise it is a registry's port (localhost:5000/app).
+    $colon = strrpos($ref, ':');
+    $slash = strrpos($ref, '/');
+    if ($colon === false || ($slash !== false && $colon < $slash)) $ref .= ':latest';
+  }
+  return $ref;
+}
+
+/**
  * Every stack's own resolved images, by digest where one is already known
  * locally and by reference always — rule 6: "named by a stack" means the
  * value docker compose config actually resolves after interpolation, the
@@ -541,7 +568,7 @@ function staxx_images_stack_refs(): array {
     if ($s['file'] === '') continue;
     $meta = staxx_compose_meta($s['file']);
     foreach ($meta['services'] as $service) {
-      $ref = trim((string)($service['image'] ?? ''));
+      $ref = staxx_image_ref_norm((string)($service['image'] ?? ''));
       if ($ref === '') continue;
       // First stack found naming a reference wins — good enough for the
       // note's wording, and two stacks sharing one image is not a case this
@@ -937,7 +964,8 @@ function staxx_images_unused(string &$error): array {
     // never turns it into a removable row.
     $namedBy = null;
     foreach ($tags as $ref) {
-      if (isset($stackRefs[$ref])) { $namedBy = $stackRefs[$ref]; break; }
+      $key = staxx_image_ref_norm($ref);
+      if (isset($stackRefs[$key])) { $namedBy = $stackRefs[$key]; break; }
     }
     $builtLocally = !$digests;
     if ($namedBy !== null || $builtLocally) {
