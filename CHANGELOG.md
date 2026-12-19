@@ -4,6 +4,8 @@ What changed in StaXX, newest first.
 
 ---
 
+## Unreleased
+
 ## 00.08.01 — released 2026-12-19
 
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
