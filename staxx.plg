@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "725dd537af0246f406cebed0183abd3e">
-<!ENTITY packageSHA256        "64900879e589782d64d1024f671a20e4d73f829527c983ad12583ff2de4bc2dc">
+<!ENTITY packageMD5           "b59acbe10574909e58d5331ea2a825aa">
+<!ENTITY packageSHA256        "edea8d6fc23eeb4da53dfc6569bff5179a5eb71912e1abebc48fe41b30252ec9">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -568,7 +568,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.08.01_dev20261219b-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.08.01-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>
