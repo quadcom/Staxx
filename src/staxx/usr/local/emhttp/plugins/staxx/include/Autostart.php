@@ -239,7 +239,7 @@ function staxx_autostart_merge_order(array $stored, array $seen): array {
  *
  * @return array{available:bool,
  *               folders:array<string, array{mode:string, wait:int}>,
- *               stacks:array<string, array{mode:string, wait:int, interleaved:bool}>,
+ *               stacks:array<string, array{mode:string, wait:int, interleaved:bool, missing:string[]}>,
  *               services:array<string, array<string, array{on:bool, wait:int, ambiguous:bool}>>}
  */
 function staxx_autostart_state(array $stacks): array {
@@ -249,7 +249,16 @@ function staxx_autostart_state(array $stacks): array {
   $start = staxx_start_load();
   $delay = (array)($start['delay'] ?? []);
   $idx   = staxx_autostart_index($stacks);
-  $onMap = staxx_autostart_on_map(staxx_autostart_read()['lines'], $idx['owner']);
+  $bootLines = staxx_autostart_read()['lines'];
+  $onMap = staxx_autostart_on_map($bootLines, $idx['owner']);
+
+  // Boot-start services with no container, per stack — from the container
+  // list the page already holds, so no extra docker call. A review-locked
+  // stack owns no containers by design, so it is never reported.
+  $missing = [];
+  foreach (staxx_autostart_create_plan($bootLines, $idx['owner'], staxx_autostart_existing_names()) as $step) {
+    if (!staxx_review_locked($step['stack'])) $missing[$step['stack']] = $step['services'];
+  }
 
   foreach ($stacks as $s) {
     $rel = $s['name'];
@@ -285,6 +294,9 @@ function staxx_autostart_state(array $stacks): array {
       'mode'        => $mode,
       'wait'        => (int)($delay['stack:'.$rel] ?? 0),
       'interleaved' => $interleaved,
+      // Services on the boot list whose container does not exist; the row
+      // shows its amber "containers are missing" chip when this is not empty.
+      'missing'     => $missing[$rel] ?? [],
     ];
   }
 
@@ -633,6 +645,8 @@ function staxx_autostart_sync(array $stacks, ?string &$error = null): void {
   $error = '';
   if (!staxx_autostart_available()) return;
 
+  staxx_autostart_restore_recorded($stacks);
+
   $start = staxx_start_load();
 
   if (!empty($start['pending'])) {
@@ -756,5 +770,200 @@ function staxx_autostart_adopt(array $stacks, array $start, array $read): void {
 
   $ignored = '';
   staxx_start_store($start, $ignored);
+}
+
+/* ------------------------------------------------- boot-start, no container --
+ *
+ * rc.docker runs `docker start <name>` and skips a name with no container
+ * without a word, so a boot-start service whose container is gone (removed by
+ * hand, by `compose down`, by an image clean-up) simply never comes back.
+ * Two things answer that: the boot pass below creates them again at boot, and
+ * the state above reports them so the stack's row can say so.
+ */
+
+/**
+ * Which boot-list lines name a container that does not exist, grouped by stack
+ * and kept in boot-list order. Pure: lines, ownership and the names Docker has
+ * are all passed in.
+ *
+ * A stack appears once, at the first of its missing lines; its services are
+ * listed in the order their lines come, and `wait` is the sum of the waits on
+ * its missing lines. A line nobody here owns (a container Unraid's own page
+ * manages) is never touched, and neither is one whose container exists —
+ * rc.docker starts those itself.
+ *
+ * @param array<int, array{name:string, wait:int}> $lines    staxx_autostart_read()['lines']
+ * @param array<string, array{0:string,1:string}>  $owner    staxx_autostart_index()['owner']
+ * @param array<string, bool>                      $existing container name => true
+ * @return array<int, array{stack:string, services:string[], wait:int}>
+ */
+function staxx_autostart_create_plan(array $lines, array $owner, array $existing): array {
+  $plan = [];   // stack => index into $out
+  $out  = [];
+  foreach ($lines as $l) {
+    if (!isset($owner[$l['name']]) || isset($existing[$l['name']])) continue;
+    [$rel, $svc] = $owner[$l['name']];
+    if (!isset($plan[$rel])) { $plan[$rel] = count($out); $out[] = ['stack' => $rel, 'services' => [], 'wait' => 0]; }
+    $i = $plan[$rel];
+    if (!in_array($svc, $out[$i]['services'], true)) $out[$i]['services'][] = $svc;
+    $out[$i]['wait'] += (int)$l['wait'];
+  }
+  return $out;
+}
+
+/** Every container Docker has, stopped ones included, as name => true. */
+function staxx_autostart_existing_names(): array {
+  $names = [];
+  foreach (staxx_docker_ps_raw() as $r) $names[$r['name']] = true;
+  return $names;
+}
+
+/**
+ * Boot pass: run `compose up -d` for the boot-start services that have no
+ * container, one stack at a time in boot-list order, waiting each stack's
+ * summed wait afterwards, then send one notification naming what happened.
+ * Services whose containers exist are left to rc.docker.
+ *
+ * Runs through staxx_start_job() so the checks, profiles and logs are the
+ * ones a person's Start gets. Called from scripts/boot-start, detached.
+ *
+ * @return string[] one sentence per stack that needed attention
+ */
+function staxx_autostart_create_missing(): array {
+  if (!staxx_autostart_available() || !staxx_docker_running()) return [];
+
+  $stacks = staxx_list_stacks();
+  $idx    = staxx_autostart_index($stacks);
+  $plan   = staxx_autostart_create_plan(
+    staxx_autostart_read()['lines'], $idx['owner'], staxx_autostart_existing_names()
+  );
+
+  $notes = [];
+  foreach ($plan as $step) {
+    $rel = $step['stack'];
+    if (staxx_review_locked($rel)) continue;   // an unreviewed import is never started by us
+
+    $err = '';
+    $job = staxx_start_job($rel, 'up', $err, $step['services']);
+    $failed = '';
+    if ($job === '') {
+      $failed = $err !== '' ? $err : 'it could not be started';
+    } else {
+      // The job is detached; follow its log to the sentinel, but never longer
+      // than ten minutes for one stack so a hung pull cannot hold up the rest.
+      $exit = null;
+      for ($t = 0; $t < 300; $t++) {
+        $log = staxx_job_log($job, 0);
+        if ($log['done']) { $exit = $log['exit']; break; }
+        sleep(2);
+      }
+      if ($exit !== 0) {
+        $lastLine = '';
+        foreach (array_reverse(explode("\n", trim((string)($log['text'] ?? '')))) as $ln) {
+          $ln = trim($ln);
+          if ($ln !== '' && strpos($ln, STAXX_JOB_END) !== 0) { $lastLine = $ln; break; }
+        }
+        $failed = $exit === null ? 'it took too long' : ($lastLine !== '' ? $lastLine : 'compose reported an error');
+      }
+    }
+
+    $what = implode(', ', $step['services']);
+    $notes[] = $failed === ''
+      ? $rel.' ('.$what.') was created again.'
+      : $rel.' ('.$what.') could not be created again: '.substr($failed, 0, 200).'.';
+
+    if ($step['wait'] > 0) sleep(min(600, $step['wait']));
+  }
+
+  if ($notes) {
+    require_once __DIR__.'/UpdateRun.php';
+    $bad = false;
+    foreach ($notes as $n) if (strpos($n, 'could not') !== false) $bad = true;
+    staxx_update_notify(
+      'StaXX created containers again at boot',
+      'Created again at boot because their containers were missing: '.implode(' ', $notes),
+      '', '', $bad ? 'warning' : 'normal'
+    );
+  }
+  return $notes;
+}
+
+/**
+ * What an archive records so a restore can put the boot-start lines back: the
+ * services of this stack that are on the boot list, and the container names
+ * the lines carry. Read BEFORE the stack's containers are taken down, since
+ * live names are what the lines hold.
+ *
+ * @return array{services:string[], names:string[]}
+ */
+function staxx_autostart_archive_plan(string $rel): array {
+  $out = ['services' => [], 'names' => []];
+  if (!staxx_autostart_available()) return $out;
+
+  $stacks = staxx_list_stacks();
+  $found  = null;
+  foreach ($stacks as $s) if ($s['name'] === $rel) { $found = $s; break; }
+  if ($found === null) return $out;
+
+  $have = array_column(staxx_autostart_read()['lines'], 'name');
+  foreach (staxx_autostart_names($found) as $svc => $list) {
+    $on = array_values(array_intersect($list, $have));
+    if (!$on) continue;
+    $out['services'][] = $svc;
+    foreach ($on as $n) $out['names'][] = $n;
+  }
+  return $out;
+}
+
+/** The lines left once these container names are taken out. Pure. */
+function staxx_autostart_drop_names(array $lines, array $names): array {
+  return array_values(array_filter($lines, fn($l) => !in_array($l['name'], $names, true)));
+}
+
+/**
+ * Take container names off Unraid's boot list (Remove does this for the stack
+ * it archives). Only the file is written; the next render's
+ * staxx_autostart_sync() sees the new hash and folds the order and waits back
+ * into folders.json the way it does for any outside change.
+ */
+function staxx_autostart_remove_names(array $names, string &$error): bool {
+  $error = '';
+  if (!$names) return true;
+  if (!staxx_autostart_available()) {
+    $error = 'Docker is not running, so what starts at boot cannot be changed right now.';
+    return false;
+  }
+  if (!staxx_mkdir_lock(STAXX_AUTOSTART_FILE, $error)) return false;
+  $lines = staxx_autostart_read()['lines'];
+  $left  = staxx_autostart_drop_names($lines, $names);
+  $ok    = $left === $lines || staxx_autostart_write($left);
+  staxx_mkdir_unlock(STAXX_AUTOSTART_FILE);
+  if (!$ok) $error = 'Could not write '.STAXX_AUTOSTART_FILE.'.';
+  return $ok;
+}
+
+/** Where an archive's boot-start record sits inside the stack's own folder (and so inside its zip). */
+function staxx_autostart_record_file(string $dir): string {
+  return $dir.'/'.STAXX_RECORD_DIR.'/boot-start.json';
+}
+
+/**
+ * A stack that was restored from an archive brings its record with it: turn
+ * those services back on (Unraid's list gets its lines again) and delete the
+ * record so it is applied once. Called from sync, so it costs one file check
+ * per stack.
+ */
+function staxx_autostart_restore_recorded(array $stacks): void {
+  foreach ($stacks as $s) {
+    $rec = staxx_autostart_record_file(staxx_stack_dir($s['name']));
+    if (!is_file($rec)) continue;
+    $data = json_decode((string)@file_get_contents($rec), true);
+    foreach ((array)($data['services'] ?? []) as $svc) {
+      if (!is_string($svc) || !in_array($svc, $s['services'], true)) continue;
+      $ignored = '';
+      staxx_autostart_set($stacks, $s['name'], $svc, true, $ignored);
+    }
+    @unlink($rec);
+  }
 }
 ?>

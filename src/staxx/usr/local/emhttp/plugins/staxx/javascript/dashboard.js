@@ -426,7 +426,7 @@
         names.forEach(function (p) { runVerb(p, 'up'); });
       });
       menuItem(m, 'Stop all', 'stop', !canRun || !anyRunning, function () {
-        names.forEach(function (p) { runVerb(p, 'down'); });
+        names.forEach(function (p) { runVerb(p, 'stop'); });
       });
       menuItem(m, 'Restart all', 'refresh', !canRun, function () {
         names.forEach(function (p) { runVerb(p, 'restart'); });
@@ -446,7 +446,7 @@
       h.textContent = s.name;
       m.appendChild(h);
       menuItem(m, 'Start', 'play', !canRun || allRunning, function () { runVerb(project, 'up'); });
-      menuItem(m, 'Stop', 'stop', !canRun || !running, function () { runVerb(project, 'down'); });
+      menuItem(m, 'Stop', 'stop', !canRun || !running, function () { runVerb(project, 'stop'); });
       menuItem(m, 'Restart', 'refresh', !canRun, function () { runVerb(project, 'restart'); });
     });
   }
@@ -585,7 +585,7 @@
 
     win.querySelector('[data-act="close"]').addEventListener('click', closeStats);
     win.querySelector('[data-act="up"]').addEventListener('click', function () { runVerb(statsProject, 'up'); });
-    win.querySelector('[data-act="down"]').addEventListener('click', function () { runVerb(statsProject, 'down'); });
+    win.querySelector('[data-act="down"]').addEventListener('click', function () { runVerb(statsProject, 'stop'); });
     win.querySelector('[data-act="recreate"]').addEventListener('click', function () { runVerb(statsProject, 'recreate'); });
 
     var logsBtn = win.querySelector('[data-foot="logs"]');

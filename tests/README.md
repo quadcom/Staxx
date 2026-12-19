@@ -115,6 +115,7 @@ Four rules run through the whole set:
 | `adopt` | Whether a compose file may be written into a folder that already exists, when the caller claims adoption of a fileless one | `STORE_ROOT` |
 | `archive_images` | PLAN_181 Part B — an archived stack's own (repo, digest) pairs, read from its record before its folder is touched, and the keep-set screen that runs before any Docker call | `STORE_ROOT` at `/tmp` |
 | `autostart` | The bridge to Unraid's boot-start list | `STAXX_AUTOSTART_FILE` at `/tmp` |
+| `stop_and_boot` | PLAN_263: Stop is `compose stop` (never `down`), the boot pass's choice of containers to create, Remove clearing boot lines | `STAXX_AUTOSTART_FILE` at `/tmp`; no Docker |
 | `backup` | Whether the store is named in the Appdata Backup plugin's extras list, against the real installed file | `STORE_ROOT` |
 | `backup_skips` | PLAN_260: the rule that suggests the `/mnt/user` spelling for an app folder Appdata Backup skips, and the line-by-line rewrite of a pool path in compose text; pure functions only | nothing |
 | `bootcopy` | The shelf of compose copies on the flash drive: the copy after every save, the case-clash refusal, removal and restore | `STORE_ROOT` |

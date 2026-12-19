@@ -2409,7 +2409,7 @@
       btns.className = 'staxx-manage-verbs';
 
       var defs = [
-        ['down',      'Stop'],
+        ['stop',      'Stop'],
         ['up',        'Start'],
         ['restart',   'Restart'],
         ['recreate',  'Recreate'],
@@ -2562,7 +2562,7 @@
       // was never created cannot be stopped, restarted or rebuilt. Everything
       // else is left enabled and the server's own refusal explains itself,
       // which is the rule the rest of this plugin follows.
-      els.verbBtns.down.disabled     = !created;
+      els.verbBtns.stop.disabled     = !created;
       els.verbBtns.restart.disabled  = !created;
       els.verbBtns.recreate.disabled = !created;
       els.verbBtns.up.disabled = false;

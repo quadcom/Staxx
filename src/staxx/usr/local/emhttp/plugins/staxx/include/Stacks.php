@@ -4371,6 +4371,16 @@ function staxx_archive_stack(
     }
   }
 
+  // Which of this stack's services start at boot, read now while its
+  // containers still carry their live names: the zip records it (so a restore
+  // turns boot start back on) and the lines come off Unraid's list once the
+  // stack is really gone. A locked stack's names would match the containers
+  // it was imported from, so it never touches the list.
+  $bootPlan = ['services' => [], 'names' => []];
+  if (!$locked && function_exists('staxx_autostart_archive_plan')) {
+    $bootPlan = staxx_autostart_archive_plan($name);
+  }
+
   // Both halves of the stack, in Docker's order — a stack running from a
   // compose file and its override must be torn down by naming both, or the
   // override's services are left up with nothing on this page able to reach
@@ -4453,6 +4463,18 @@ function staxx_archive_stack(
 
   $tmp = $root.'/.'.basename($final).'.tmp-'.getmypid();
 
+  // The record goes into the folder just before it is zipped; every refusal
+  // below takes it out again, so a stack that stays never carries one.
+  $bootRecord = '';
+  if ($bootPlan['services']) {
+    $bootRecord = staxx_autostart_record_file($dir);
+    @mkdir(dirname($bootRecord), 0755, true);
+    if (@file_put_contents($bootRecord, json_encode(['services' => $bootPlan['services']])."\n") === false) {
+      $error = 'Could not record which apps start at boot, so nothing was removed.';
+      return false;
+    }
+  }
+
   // -y stores a symlink as a link rather than following it — a link inside
   // the folder must not be able to make the zip enormous or loop. The
   // integrity test runs in the same command so a failure never leaves a zip
@@ -4466,6 +4488,7 @@ function staxx_archive_stack(
     $zipCode
   );
   if ($zipCode !== 0) {
+    if ($bootRecord !== '') @unlink($bootRecord);
     @unlink($tmp);
     $error = 'Could not write the archive, so nothing was removed.'
            . ($zipOut !== '' ? "\n\n".trim($zipOut) : '');
@@ -4473,6 +4496,7 @@ function staxx_archive_stack(
   }
 
   if (!@rename($tmp, $final)) {
+    if ($bootRecord !== '') @unlink($bootRecord);
     @unlink($tmp);
     $error = 'The archive could not be put in place, so nothing was removed.';
     return false;
@@ -4494,6 +4518,15 @@ function staxx_archive_stack(
   // exists for already. Nothing here can undo the archive that just
   // succeeded, so this only ever removes; it never reports a failure back.
   staxx_boot_remove_stack($name);
+
+  // Its boot-start lines go too: a line for a container that will never exist
+  // again is skipped by rc.docker without a word and left behind for good.
+  if ($bootPlan['names']) {
+    $bootErr = '';
+    if (!staxx_autostart_remove_names($bootPlan['names'], $bootErr)) {
+      $note = trim($note.' Its lines on Unraid\'s boot list could not be removed: '.$bootErr);
+    }
+  }
 
   staxx_scan_stacks_reset(); // the stack's directory is gone; see the function's own comment
   $archive = $final;
@@ -8041,7 +8074,7 @@ function staxx_rename_stack(string $rel, string $newLeaf, ?string &$error = null
  * Compose commands this plugin is willing to run, and how.
  *
  * An allowlist rather than anything assembled from user input: the verb comes
- * from a button, and only these nine exist.
+ * from a button, and only these exist.
  *
  * Most verbs carry two argument strings: `args` for the whole stack and `svc`
  * for a single service. Either one can instead be an array of command
@@ -8049,6 +8082,9 @@ function staxx_rename_stack(string $rel, string $newLeaf, ?string &$error = null
  * `restart` and `update` below and staxx_start_job(), which is what actually
  * walks that array. Every other verb uses a single string. Four of these
  * pairs are not the obvious mirror of each other:
+ *
+ *   stop      is the Stop button: `compose stop`, containers kept. `down` is
+ *             the same at service scope and, at stack scope, removes them.
  *
  *   down/svc  is `stop`, not `down <service>`. `compose down` tears down the
  *             whole project's containers, networks and default volumes; it
@@ -8126,7 +8162,12 @@ function staxx_rename_stack(string $rel, string $newLeaf, ?string &$error = null
 function staxx_job_verbs(): array {
   return [
     'up'       => ['args' => 'up -d --remove-orphans', 'svc' => 'up -d',             'label' => 'Start'],
-    'down'     => ['args' => 'down',                   'svc' => 'stop',              'label' => 'Stop'],
+    // Stop keeps the containers (a later Start brings them back as they were,
+    // and Unraid's boot start can still find them). `down` removes them, so it
+    // is never labelled Stop and no button sends it; renaming, archiving and
+    // merging run it themselves.
+    'stop'     => ['args' => 'stop',                   'svc' => 'stop',              'label' => 'Stop'],
+    'down'     => ['args' => 'down',                   'svc' => 'stop',              'label' => 'Take down'],
     'restart'  => ['args' => ['up -d --remove-orphans', 'restart'],
                    'svc'  => ['up -d', 'restart'],                                   'label' => 'Restart'],
     'recreate' => ['args' => 'up -d --force-recreate --remove-orphans',
@@ -8161,14 +8202,14 @@ function staxx_job_verbs(): array {
  * answers ''. `stop` must carry the same flags as `up` — compose reads
  * `--profile` when deciding which containers a command's arguments even
  * refer to, so an inactive profile's service would otherwise not be seen at
- * `down` (the "Stop" verb) either, and appear to survive it.
+ * `stop` and `down` either, and appear to survive it.
  *
  * Split out of staxx_start_job() so it can be proved directly, without
  * detaching a real command — see tests/server/console.php.
  */
 function staxx_profile_flags(string $rel, string $verb, array $names, string $file): string {
   if ($names) return '';
-  if (!in_array($verb, ['up', 'down', 'restart', 'recreate', 'update'], true)) return '';
+  if (!in_array($verb, ['up', 'stop', 'down', 'restart', 'recreate', 'update'], true)) return '';
 
   $declared = staxx_declared_profiles($file);
   if (!$declared) return '';

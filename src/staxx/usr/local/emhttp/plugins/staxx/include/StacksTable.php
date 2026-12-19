@@ -1520,6 +1520,22 @@ function staxx_pending_chip_html(array $p): string {
 }
 
 /**
+ * Amber chip on a stack row: the stack is set to start at boot but a container
+ * it needs does not exist, so Unraid's boot start would skip it without a
+ * word. Same amber "needs a look" pill as the health-check-pending one.
+ */
+function staxx_boot_missing_chip_html(): string {
+  $title = _('Set to start at boot, but its containers are missing. Start it to create them.');
+  return '<span class="staxx-pill staxx-pill--warn staxx-bootmissing" data-boot-missing="1"'
+       . ' title="'.$title.'" aria-label="'.$title.'">'
+       . '<span class="staxx-chipmark" data-mark="warn" aria-hidden="true"></span>'
+       . '<span class="staxx-chiptext"></span></span>';
+}
+
+/** Where the full render leaves the stacks that have the chip, for the cheap refresh to read. */
+define('STAXX_BOOT_MISSING_FILE', '/tmp/staxx/boot-missing.json');
+
+/**
  * The same chip's icon-only form for one service row — see
  * staxx_pending_chip_html() above for why this shares no class with the
  * update pill or the drift mark. '' for 'match', 'unknown', or anything this
@@ -1878,6 +1894,17 @@ function staxx_render_rows(array $rows, bool $canRun, bool $storeReachable = tru
   foreach ($folderStacks as $fid => $members) $lastInFolder[$fid] = end($members)['name'];
 
   $autostart = staxx_autostart_state($stackList);
+
+  // The cheap state refresh builds the same chip without the boot list: it is
+  // told which stacks had it at the last full render, and drops it for a stack
+  // that has containers by then.
+  $bootMissing = [];
+  foreach ($autostart['stacks'] as $rel => $st) if (!empty($st['missing'])) $bootMissing[] = $rel;
+  $bootMissingJson = json_encode($bootMissing);
+  if ($autostart['available'] && @file_get_contents(STAXX_BOOT_MISSING_FILE) !== $bootMissingJson) {
+    @mkdir('/tmp/staxx', 0755, true);
+    @file_put_contents(STAXX_BOOT_MISSING_FILE, $bootMissingJson);
+  }
 
   // Gathered once for the same reason as $autostart above: this walks at
   // most a handful of Compose Manager projects, not once per stack, so it
@@ -2506,6 +2533,7 @@ function staxx_render_rows(array $rows, bool $canRun, bool $storeReachable = tru
                the same shape data-sole-service already tests for. */
             !$expandable ? (string)($kids[0]['service'] ?? '') : ''
           ).staxx_update_pill_html($sUpdate).staxx_pending_chip_html($sPending)
+          .(!empty($sBoot['missing']) ? staxx_boot_missing_chip_html() : '')
           .staxx_clash_pill_html($s['clash'] ?? [], staxx_project_name($s['leaf'])) ?></span>
           <span class="staxx-cell staxx-cell--address staxx-addrcell" role="gridcell" data-cell="address"><?=
             staxx_address_html(staxx_merged_addresses(staxx_stack_containers($s), array_column($kids, 'webui', 'id')))
@@ -2797,6 +2825,10 @@ function staxx_state_snapshot(): array {
 
   $hostIp = staxx_host_ip();
 
+  // Stacks the last full render found set to start at boot with containers
+  // missing (staxx_boot_missing_chip_html()).
+  $bootMissingNow = (array)json_decode((string)@file_get_contents(STAXX_BOOT_MISSING_FILE), true);
+
   $stacks = [];
   foreach ($states as $name => $s) {
     // The compose file's own declared services, needed to resolve each
@@ -2898,6 +2930,7 @@ function staxx_state_snapshot(): array {
       'html'       => staxx_state_pill($s + ['health' => $mineHealth, 'unhealthy' => $mineUnhealthy,
                         'healthRunning' => $mineCounts['running'], 'healthChecked' => $mineCounts['checked']], $canRun,
                         count($mine) === 1 ? (string)($mine[0]['service'] !== '' ? $mine[0]['service'] : $mine[0]['name']) : '')
+                     . ($mine === [] && in_array($name, $bootMissingNow, true) ? staxx_boot_missing_chip_html() : '')
                      . staxx_clash_pill_html($s['clash'] ?? [], staxx_project_name($s['leaf'])),
       'address'    => staxx_address_html(staxx_merged_addresses($mine, $webuiById)),
       // PLAN_107 — what the browser toggles staxx-dot--sick from on the

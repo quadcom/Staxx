@@ -21309,6 +21309,7 @@
   var BUSY_LABEL = {
     up:       'Starting…',
     down:     'Stopping…',
+    stop:     'Stopping…',
     restart:  'Restarting…',
     pull:     'Updating…',
     remove:   'Removing…',
@@ -21326,6 +21327,7 @@
   var FAIL_LABEL = {
     up:       'Start failed',
     down:     'Stop failed',
+    stop:     'Stop failed',
     restart:  'Restart failed',
     pull:     'Update failed',
     remove:   'Removal failed',
@@ -21339,6 +21341,7 @@
   var VERB_PAST = {
     up:       'started',
     down:     'stopped',
+    stop:     'stopped',
     restart:  'restarted',
     pull:     'updated',
     remove:   'removed',
@@ -22626,9 +22629,9 @@
         var c = known[kid.dataset.service];
 
         if (!c) {
-          // Stopping a stack REMOVES its containers — `compose down` is not
-          // `stop` — so a row with nothing behind it is the normal end state,
-          // not a missing reading.
+          // Stop keeps the containers, so a row with nothing behind it was
+          // never started, or was removed (Remove container, rename, archive):
+          // an empty state, not a missing reading.
           setData(kid, 'container', '');
           setData(kid, 'state', '');
           paintState(kid, res.notCreated || '', false, res.noAddress || '', false);
@@ -28401,7 +28404,7 @@
   // its own small map rather than a reuse of BUSY_LABEL (which is already
   // "-ing…", the wrong tense for a button).
   var VERB_LABEL = {
-    up: 'Start', down: 'Stop', restart: 'Restart',
+    up: 'Start', down: 'Stop', stop: 'Stop', restart: 'Restart',
     recreate: 'Recreate', update: 'Update', pull: 'Update',
     rebuild: 'Rebuild'
   };
@@ -33870,7 +33873,7 @@
       menuItem(running ? 'Restart' : 'Start', running ? 'refresh' : 'play',
                function () { run(name, running ? 'restart' : 'up', afterRun('up', name)); },
                { disabled: !CAN_RUN, hint: why });
-      menuItem('Stop', 'stop', function () { run(name, 'down', afterRun('down', name)); },
+      menuItem('Stop', 'stop', function () { run(name, 'stop', afterRun('stop', name)); },
                { disabled: !CAN_RUN || !running });
       // PLAN_177 — rebuilds every container in this stack from the file as it
       // stands now, the same command the editor's own Manage-tab Recreate
@@ -34119,7 +34122,7 @@
     }, { disabled: !CAN_RUN, hint: why });
 
     menuItem('Stop', 'stop', function () {
-      run(stack, 'down', afterRun('down', stack, service), service);
+      run(stack, 'stop', afterRun('stop', stack, service), service);
     }, { disabled: !CAN_RUN || !up });
 
     // PLAN_177 — rebuilds just this one container from the file as it stands
@@ -34285,7 +34288,7 @@
 
     menuItem('Start everything', 'play', function () { folderRun(id, 'up', name); },
              { disabled: !CAN_RUN });
-    menuItem('Stop everything', 'stop', function () { folderRun(id, 'down', name); },
+    menuItem('Stop everything', 'stop', function () { folderRun(id, 'stop', name); },
              { disabled: !CAN_RUN });
     menuSeparator();
 
@@ -34752,7 +34755,7 @@
         '</span>' +
         '<div class="staxx-buttons staxx-buttons--inline staxx-selectbar-wrap">' +
           '<button type="button" class="staxx-btn" data-bulk="up"' + disabled + '>' + esc('Start') + '</button>' +
-          '<button type="button" class="staxx-btn" data-bulk="down"' + disabled + '>' + esc('Stop') + '</button>' +
+          '<button type="button" class="staxx-btn" data-bulk="stop"' + disabled + '>' + esc('Stop') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="restart"' + disabled + '>' + esc('Restart') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="check"' + disabled + '>' + esc('Check for updates') + '</button>' +
           '<button type="button" class="staxx-btn" data-bulk="update"' + disabled + '>' + esc('Update') + '</button>' +

@@ -61,9 +61,33 @@ function skip(string $what, string $reason): void {
   printf("%-6s %s  (%s)\n", 'SKIP', $what, $reason);
 }
 
+/* ------------------------------------------- declared image vs local tag -- */
+
+// staxx_image_ref_norm() is pure: a stack's declared `image:` must come out
+// spelled as `docker images` lists it, or a wanted image is offered as unused.
+foreach ([
+  ['excalidraw/excalidraw', 'excalidraw/excalidraw:latest'],
+  ['docker.io/etiennecollin/unifi-voucher-manager:latest', 'etiennecollin/unifi-voucher-manager:latest'],
+  ['docker.io/library/postgres:15', 'postgres:15'],
+  ['postgres', 'postgres:latest'],
+  ['"postgres:15"', 'postgres:15'],
+  ["  'postgres' ", 'postgres:latest'],
+  ['index.docker.io/library/redis', 'redis:latest'],
+  ['ghcr.io/x/y', 'ghcr.io/x/y:latest'],
+  ['localhost:5000/app', 'localhost:5000/app:latest'],
+  ['localhost:5000/app:1', 'localhost:5000/app:1'],
+  ['nginx@sha256:'.str_repeat('a', 64), 'nginx@sha256:'.str_repeat('a', 64)],
+  ['', ''],
+] as [$in, $want]) {
+  ok('image ref normalised: '.var_export($in, true), staxx_image_ref_norm($in) === $want, staxx_image_ref_norm($in));
+}
+// The scan itself reads real stacks, so the "untagged declaration matches a
+// local :latest" case is proved by the normaliser cases above plus its single
+// use on both sides of the comparison in staxx_images_unused().
+
 /* ------------------------------------------------------------- fixture -- */
 
-$LABEL   = 'staxx.test.images=1';
+$LABEL  = 'staxx.test.images=1';
 $REPO    = 'zzstaxximgtest';
 $TAG1    = $REPO.':one';
 $TAG2    = $REPO.':two';
