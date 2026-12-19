@@ -4,13 +4,13 @@ What changed in StaXX, newest first.
 
 ---
 
-## Unreleased
+## 00.08.01 — released 2026-12-19
 
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
 - At boot, StaXX now starts every stack set to start at boot even when its containers are missing: it creates them again and sends a notification naming them. Until then, such a stack shows an amber mark on its row.
 - Removing a stack now also takes it off Unraid's start-at-boot list.
 - Scan stored images no longer lists an image as used by no stack when the stack names it without a version tag, or with docker.io/ in front.
-- Proxy and DNS settings now always take effect, however the stack's file was changed: saving in StaXX, editing the file by hand, or another tool writing it. StaXX applies them within about a minute, and again whenever the stack starts, without asking first. Removing an app's proxy and DNS settings from the file removes the entries StaXX made for it. Each change, with when and why it happened, is listed under Recent changes in the app's Proxy and DNS section, and a failure also sends an Unraid notification.
+- Proxy and DNS settings now always take effect, however the stack's file was changed: saving in StaXX, editing the file by hand, or another tool writing it. StaXX applies them within about a minute, and again whenever the stack starts, without asking first. Removing an app's proxy and DNS settings from the file removes the entries StaXX made for it, and changing the domain or turning DNS off removes the old ones. Each change, with when and why it happened, is listed under Recent changes in the app's Proxy and DNS section, and a failure also sends an Unraid notification.
 - In a stack with several apps, the app that carries the proxy and DNS now shows the DNS mark on its own row too, not only in the stack's list of apps.
 - In the editor, the Nginx Proxy Manager line no longer says "Not set" for an app on a network its own stack creates. It now shows the address the proxy forwards to.
 

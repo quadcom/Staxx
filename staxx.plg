@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.08.01_dev20261219b">
+<!ENTITY version              "00.08.01">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -37,7 +37,7 @@
 >
 
 <CHANGES>
-###00.08.01_dev20261219b
+###00.08.01
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
 - At boot, StaXX now starts every stack set to start at boot even when its containers are missing: it creates them again and sends a notification naming them. Until then, such a stack shows an amber mark on its row.
 - Removing a stack now also takes it off Unraid's start-at-boot list.
