@@ -31,6 +31,7 @@ separator.
 The dialog lists, in order:
 
 - Its containers are stopped and removed.
+- It is taken off the list of what starts at boot.
 - The whole folder is zipped up and kept in the archive folder, named after the stack and the time
   it was archived. Nothing in the folder is deleted.
 - Appdata is not touched.
