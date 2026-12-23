@@ -448,6 +448,12 @@ function staxx_appwatch_pass(): void {
   if (!$quiet) $hooks = array_merge($hooks, staxx_appwatch_webhook_passthrough($dockerEvents, $time));
   staxx_appwatch_send_webhooks($hooks);
 
+  // Unraid's icon for containers started outside StaXX. Last, so a slow
+  // download never holds back a message; skipped for a suite, as above.
+  if (function_exists('staxx_unraid_icons_fill') && (string)getenv('STAXX_APPWATCH_FILE') === '') {
+    try { staxx_unraid_icons_fill($now); } catch (Throwable $e) { error_log('StaXX: filling Unraid icons failed: '.$e->getMessage()); }
+  }
+
   flock($lock, LOCK_UN);
   fclose($lock);
 }

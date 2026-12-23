@@ -251,22 +251,11 @@ if [[ "${skip_cron_rewrite}" != "true" ]]; then
     "7-59/15 * * * * ${PLUGIN_DIR}/scripts/update-check apply &> /dev/null"
   )
 
-  # PLAN_221: the app watcher runs once a minute, and only while at least one
-  # of its messages is not off (a missing key reads as on); the fourth is the
-  # Docker-down message (PLAN_223), which the same pass sends. A minute is
-  # cheap: one inspect of 78 containers measured 0.064 s. An unreadable store
-  # counts as on, so a boot that beat the pool keeps the line.
-  watch_on="false"
-  for watch_key in APP_NOTIFY_RESTARTING_WHEN APP_NOTIFY_UNHEALTHY_WHEN APP_NOTIFY_STOPPED_WHEN APP_NOTIFY_DOCKER_WHEN; do
-    watch_val=""
-    if [[ "${store_cfg_readable}" == "true" ]]; then
-      watch_val=$(cfg_get "${watch_key}" "${store_cfg}")
-    fi
-    if [[ "${watch_val}" != "off" ]]; then watch_on="true"; fi
-  done
-  if [[ "${watch_on}" == "true" ]]; then
-    cron_lines+=("* * * * * ${PLUGIN_DIR}/scripts/app-watch &> /dev/null")
-  fi
+  # PLAN_221: the app watcher runs once a minute, always: the same pass fills
+  # in Unraid's icons and applies proxy and DNS, and each of its messages has
+  # its own off switch. A minute is cheap: one inspect of 78 containers
+  # measured 0.064 s.
+  cron_lines+=("* * * * * ${PLUGIN_DIR}/scripts/app-watch &> /dev/null")
 
   if [[ "${update_check}" == "off" ]]; then
     echo "Image-update checking is off."

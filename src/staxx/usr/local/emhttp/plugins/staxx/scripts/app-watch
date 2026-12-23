@@ -1,7 +1,6 @@
 #!/bin/bash
 # StaXX — one look at the running apps (PLAN_221), run every minute from the
-# cron entry apply_settings writes to /boot/config/plugins/staxx/staxx.cron,
-# only while at least one of the app-watching messages is switched on.
+# cron entry apply_settings writes to /boot/config/plugins/staxx/staxx.cron.
 #
 # Runs every minute, so it is written to cost nothing when there is nothing to
 # do: no store or no Docker means an immediate quiet exit.

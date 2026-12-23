@@ -9,6 +9,8 @@
  * file (labels file last); a `$$` escape kept as written; the icon copies Unraid
  * keeps (exactly two files removed, a neighbour untouched; an SVG drawn to a
  * PNG when resvg is installed); and the hash with and without the labels.
+ * PLAN_264: staxx_unraid_icons_fill() on a made-up snapshot, with `docker
+ * inspect` answered by a stub (STAXX_DOCKER_BIN) for those cases only.
  *
  * Runs ON THE SERVER — there is no PHP on the dev machine, and it needs
  * `docker compose` to answer (read-only `config` only):
@@ -27,6 +29,7 @@ define('STAXX_LABELS_DIR', $root.'/labels');
 define('STAXX_UNRAID_ICON_DISK', $root.'/unraid-disk');
 define('STAXX_UNRAID_ICON_RAM', $root.'/unraid-ram');
 define('STAXX_UNRAID_DOCKER_INFO', $root.'/unraid-ram/docker.json');
+define('STAXX_ICON_FILL_MISSES', $root.'/icon-fill.json');
 
 require_once '/usr/local/emhttp/plugins/staxx/include/Stacks.php';
 
@@ -146,6 +149,95 @@ staxx_compose_meta($demo, $metaErr, true);   // same second as the write above: 
 $after = staxx_service_hashes($demo, true);
 ok('an edit to an icon address changes the with-labels fingerprint (cache key follows the labels)',
    ($after['web'] ?? 'a') !== ($withL['web'] ?? 'a'));
+
+// PLAN_264: filling Unraid's missing icons. Every service names a local icon or
+// a glyph, so nothing here ever goes to the network.
+mkdir($root.'/fill/.staxx', 0755, true);
+$png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpu1QAAAABJRU5ErkJggg==');
+file_put_contents($root.'/fill/.staxx/pic.png', $png);
+file_put_contents($root.'/fill/label.png', $png);
+copy($root.'/demo/.staxx/vec.svg', $root.'/fill/.staxx/vec.svg');
+$fill = $root.'/fill/compose.yaml';
+file_put_contents($fill, <<<'YAML'
+services:
+  png:
+    image: nginx:alpine
+    x-unraid:
+      icon: ./.staxx/pic.png
+  vec:
+    image: nginx:alpine
+    x-unraid:
+      icon: ./.staxx/vec.svg
+  label:
+    image: nginx:alpine
+    x-unraid:
+      icon: fa-cube
+  none:
+    image: nginx:alpine
+    x-unraid:
+      icon: fa-cube
+YAML);
+
+// A stand-in docker: notes each call, and only the 'label' container has a label.
+$ids = [];
+foreach (['png', 'vec', 'label', 'none', 'kept', 'noentry', 'evil'] as $i => $k) $ids[$k] = str_repeat((string)($i + 1), 64);
+$calls = $root.'/docker-calls';
+$stub  = $root.'/docker-stub';
+file_put_contents($stub, "#!/bin/sh\necho \"\$@\" >> '$calls'\ncase \"\$*\" in\n  *{$ids['label']}*) echo '$root/fill/label.png' ;;\n  *) echo '<no value>' ;;\nesac\n");
+chmod($stub, 0755);
+$wasBin = getenv('STAXX_DOCKER_BIN');
+putenv('STAXX_DOCKER_BIN='.$stub);
+
+$snap = [];
+foreach (['png' => 'png', 'vec' => 'vec', 'label' => 'label', 'none' => 'none', 'kept' => 'png', 'noentry' => 'png', 'evil' => 'png'] as $k => $svc) {
+  $snap[$ids[$k]] = ['name' => $k === 'evil' ? '../evil' : "fill-$k", 'dir' => $root.'/fill', 'service' => $svc];
+}
+$q = '/plugins/dynamix.docker.manager/images/question.png';
+file_put_contents(STAXX_UNRAID_DOCKER_INFO, json_encode([
+  'fill-png'       => ['icon' => $q, 'url' => 'u', 'running' => true],
+  'fill-vec'       => ['icon' => ''],
+  'fill-label'     => ['icon' => $q],
+  'fill-none'      => ['icon' => $q],
+  'fill-kept'      => ['icon' => '/mine.png'],
+  '../evil'        => ['icon' => $q],
+  'fill-neighbour' => ['icon' => $q, 'url' => 'n'],
+]));
+$map   = ['fill' => $fill];
+$count = staxx_unraid_icons_fill($snap, $map);
+$noted = json_decode((string)file_get_contents(STAXX_UNRAID_DOCKER_INFO), true);
+$filled = function (string $name, ?string $bytes) use ($disk, $ram, &$noted): bool {
+  $d = (string)@file_get_contents("$disk/$name-icon.png");
+  return ($bytes === null ? substr($d, 0, 4) === "\x89PNG" : $d === $bytes)
+      && (string)@file_get_contents("$ram/$name-icon.png") === $d
+      && ($noted[$name]['icon'] ?? '') === "/state/plugins/dynamix.docker.manager/images/$name-icon.png";
+};
+$drawn = is_executable($resvg);
+ok('the count returned is the icons filled', $count === ($drawn ? 3 : 2), (string)$count);
+ok('a PNG fills the kept copy, the RAM copy and docker.json', $filled('fill-png', $png));
+if ($drawn) {
+  ok('an SVG is filled as a PNG', $filled('fill-vec', null));
+} else {
+  ok('resvg not installed here: the SVG fill case is skipped', true, 'skipped');
+}
+ok('a plain-path icon label is filled', $filled('fill-label', $png));
+ok('an existing icon is left alone', ($noted['fill-kept']['icon'] ?? '') === '/mine.png' && !is_file("$disk/fill-kept-icon.png"));
+ok('other keys of a filled entry and the neighbour entry are unchanged',
+   ($noted['fill-png']['url'] ?? '') === 'u' && ($noted['fill-png']['running'] ?? null) === true
+   && ($noted['fill-neighbour'] ?? null) === ['icon' => $q, 'url' => 'n']);
+ok('a container with no entry in docker.json is not given one',
+   !isset($noted['fill-noentry']) && !is_file("$disk/fill-noentry-icon.png"));
+ok('an unsafe name writes nothing',
+   ($noted['../evil']['icon'] ?? '') === $q && !is_file("$disk/../evil-icon.png") && !is_file("$ram/../evil-icon.png"));
+$misses = json_decode((string)@file_get_contents(STAXX_ICON_FILL_MISSES), true);
+ok('a container with no picture is recorded as a miss', isset($misses[$ids['none']]) && ($noted['fill-none']['icon'] ?? '') === $q);
+
+$before    = (string)file_get_contents(STAXX_UNRAID_DOCKER_INFO);
+$callsWere = (string)@file_get_contents($calls);
+ok('the stub was asked about the container with no picture', strpos($callsWere, $ids['none']) !== false);
+ok('a second run fills nothing', staxx_unraid_icons_fill($snap, $map) === 0);
+ok('a remembered miss is not asked about again', (string)@file_get_contents($calls) === $callsWere);
+ok('a second run leaves docker.json byte for byte', (string)file_get_contents(STAXX_UNRAID_DOCKER_INFO) === $before);
+putenv($wasBin === false ? 'STAXX_DOCKER_BIN' : 'STAXX_DOCKER_BIN='.$wasBin);
 
 shell_exec('rm -rf '.escapeshellarg($root));
 echo $fails === 0 ? "\nall passed\n" : "\n$fails failed\n";

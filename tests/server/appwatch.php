@@ -330,6 +330,18 @@ if (function_exists('staxx_notify_text') && strpos((string)@file_get_contents('/
   echo "skip   manual-stop pass: Notify.php does not know the app-watching kinds yet
 ";
 }
+// The pass runs every minute whatever the messages are set to (PLAN_264), so
+// every message off has to mean silence, not merely no cron line.
+putenv('STAXX_NOTIFY_OPTS='.json_encode(array_fill_keys(['APP_NOTIFY_RESTARTING_WHEN', 'APP_NOTIFY_UNHEALTHY_WHEN', 'APP_NOTIFY_STOPPED_WHEN', 'APP_NOTIFY_DOCKER_WHEN'], 'off')));
+fake(['cd34' => ['name' => 'job', 'status' => 'running', 'health' => 'healthy']]);
+staxx_appwatch_pass();
+fake(['cd34' => ['name' => 'job', 'status' => 'exited', 'exit' => 2]]);
+$c = calls_n();
+$digest = (string)@file_get_contents($dir.'/digest.json');
+staxx_appwatch_pass();
+ok('every message off: a crash-style stop sends nothing and adds nothing to the summary',
+   calls_n() === $c && (string)@file_get_contents($dir.'/digest.json') === $digest);
+putenv('STAXX_NOTIFY_OPTS=');
 putenv('STAXX_APPWATCH_DOCKER_ROOT');
 
 @exec('rm -rf '.escapeshellarg($dir));

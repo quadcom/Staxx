@@ -6,6 +6,8 @@ What changed in StaXX, newest first.
 
 ## Unreleased
 
+- Unraid's own Docker page and Dashboard now show an app's icon even when the app was started outside StaXX, for example by typing `docker compose up` yourself. StaXX fills in the missing picture within about a minute, and nothing has to be restarted. An icon Unraid already shows is left alone.
+
 ## 00.08.01 — released 2026-12-19
 
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
