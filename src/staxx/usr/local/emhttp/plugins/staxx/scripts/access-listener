@@ -211,7 +211,7 @@ while (!$stop) {
       if (!$conn) continue;
       stream_set_blocking($conn, false);
       $peer = (string)stream_socket_get_name($conn, true);
-      $open[(int)$conn] = ['sock' => $conn, 'ip' => trim((string)substr($peer, 0, (int)strrpos($peer, ':')), '[]'),
+      $open[(int)$conn] = ['sock' => $conn, 'ip' => preg_replace('/^::ffff:(?=\d+\.)/i', '', trim((string)substr($peer, 0, (int)strrpos($peer, ':')), '[]')),
                            'in' => '', 'out' => null, 'request' => null, 'until' => time() + SECONDS];
       continue;
     }

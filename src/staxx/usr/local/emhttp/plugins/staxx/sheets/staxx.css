@@ -18665,7 +18665,7 @@ html.staxx-noscroll body {
 .staxx-scaffold .staxx-ac > .staxx-switch { align-self: flex-start; }
 .staxx-scaffold .staxx-ac-ticks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.8rem; margin-top: 0.8rem; }
 .staxx-scaffold .staxx-ac .staxx-tickopt { font-size: 1.3rem; }
-.staxx-scaffold .staxx-ac .staxx-tickword { color: var(--sm-fg); font-weight: 400; }
+.staxx-scaffold .staxx-ac .staxx-tickopt input ~ .staxx-tickword { color: var(--sm-fg); font-weight: 400; }
 .staxx-scaffold .staxx-ac-grid { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.6rem 1rem; align-items: center; margin-top: 0.8rem; }
 .staxx-scaffold .staxx-ac-slot { display: flex; align-items: center; flex-wrap: nowrap; gap: 0.8rem; min-width: 0; }
 .staxx-scaffold .staxx-ac-slot[hidden],
