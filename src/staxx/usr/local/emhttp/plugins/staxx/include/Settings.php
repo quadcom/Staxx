@@ -200,6 +200,11 @@ function staxx_settings_keys(): array {
     'ACCESS_STATUS'       => ['type' => 'choice', 'default' => 'on',  'choices' => ['on', 'off']],
     'ACCESS_RESTART'      => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
     'ACCESS_LOGS'         => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
+    // PLAN_266 — AI assistants, on the same port with a switch of their own.
+    'MCP_CALLS'           => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
+    'MCP_LOOK'            => ['type' => 'choice', 'default' => 'on',  'choices' => ['on', 'off']],
+    'MCP_RUN'             => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
+    'MCP_CHANGE'          => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
     'UPDATE_RETAIN'       => ['type' => 'number', 'default' => '2', 'min' => 0, 'max' => 5],
     // PLAN_181 Part C — whether an earlier release UPDATE_RETAIN remembers
     // also stays on disk (today's behaviour, and the default) or only its

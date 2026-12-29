@@ -18658,3 +18658,49 @@ html.staxx-noscroll body {
 .staxx-scaffold .staxx-wh-group-note { margin: 0 0 0.8rem; padding-left: 1rem; font-size: 1.3rem; color: var(--sm-fg); }
 .staxx-scaffold .staxx-wh-unreadable { flex: 1 1 auto; margin: 0; font-size: 1.3rem; color: var(--sm-fg); }
 .staxx-scaffold .staxx-wh-note--full { flex: 1 1 100%; padding-left: 1rem; }
+
+/* PLAN_265/266 — Settings, Integrations: the two boxes for programs and AI
+   assistants that call StaXX. The explanation keeps the other boxes' look. */
+.staxx-scaffold .staxx-ac > :not(:first-child):not(.staxx-hint) { font-size: 1.3rem; color: var(--sm-fg); }
+.staxx-scaffold .staxx-ac > .staxx-switch { align-self: flex-start; }
+.staxx-scaffold .staxx-ac-ticks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.8rem; margin-top: 0.8rem; }
+.staxx-scaffold .staxx-ac .staxx-tickopt { font-size: 1.3rem; }
+.staxx-scaffold .staxx-ac .staxx-tickword { color: var(--sm-fg); font-weight: 400; }
+.staxx-scaffold .staxx-ac-grid { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.6rem 1rem; align-items: center; margin-top: 0.8rem; }
+.staxx-scaffold .staxx-ac-slot { display: flex; align-items: center; flex-wrap: nowrap; gap: 0.8rem; min-width: 0; }
+.staxx-scaffold .staxx-ac-slot[hidden],
+.staxx-scaffold .staxx-ac-label[hidden] { display: none; }
+.staxx-scaffold .staxx-ac input.staxx-ac-port { flex: 0 0 8rem; width: 8rem; font-family: monospace; color: var(--sm-fg); }
+.staxx-scaffold .staxx-ac-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0.6rem 0.9rem;
+  border: 0.1rem solid var(--sm-line);
+  border-radius: 0.3rem;
+  background: none;
+  color: var(--sm-fg);
+  font-family: monospace;
+  font-size: 1.3rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.staxx-scaffold .staxx-ac-slot > .staxx-btn { flex: 0 0 auto; }
+.staxx-scaffold .staxx-ac-dim { opacity: 0.55; }
+.staxx-scaffold .staxx-ac-log { margin-top: 1rem; line-height: 2.1rem; }
+.staxx-scaffold .staxx-ac-log summary { cursor: pointer; }
+.staxx-scaffold .staxx-ac-log p { margin: 0.4rem 0 0; font-size: 1.3rem; }
+.staxx-scaffold .staxx-ac-log > div { overflow-x: auto; }
+.staxx-scaffold .staxx-ac-log table { margin: 0.4rem 0 0; border-collapse: collapse; background: none; font-size: 1.3rem; }
+.staxx-scaffold .staxx-ac-log tr { background: none; }
+.staxx-scaffold .staxx-ac-log td { padding: 0.2rem 2rem 0.2rem 0; border: 0; color: var(--sm-fg); text-align: left; white-space: nowrap; }
+
+@media (max-width: 990px) {
+  .staxx-scaffold .staxx-ac-grid { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+  .staxx-scaffold .staxx-ac-slot { flex-wrap: wrap; }
+  .staxx-scaffold .staxx-ac-value { flex-basis: 100%; }
+  .staxx-scaffold .staxx-ac-log table,
+  .staxx-scaffold .staxx-ac-log tbody { display: block; }
+  .staxx-scaffold .staxx-ac-log tr { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-bottom: 0.8rem; }
+  .staxx-scaffold .staxx-ac-log td { padding: 0; white-space: normal; overflow-wrap: anywhere; }
+}

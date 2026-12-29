@@ -517,6 +517,27 @@ function staxx_start_drop(array &$start, string $stack): void {
   }
 }
 
+/**
+ * A removed stack's place in the stored order, and its own service and wait
+ * entries, so a later stack of the same name does not inherit them.
+ */
+function staxx_start_forget(string $name): void {
+  $folder = staxx_path_folder($name);
+  $leaf   = staxx_path_leaf($name);
+  staxx_folders_update(function (array $data) use ($folder, $leaf, $name): array {
+    $start = $data['start'];
+    $start['stacks'][$folder] = staxx_start_list_remove($start['stacks'][$folder] ?? [], $leaf);
+    // A loose stack also has its own spot in the top-level order.
+    if ($folder === '') {
+      $ridx = array_search('stack:'.$leaf, $start['root'], true);
+      if ($ridx !== false) array_splice($start['root'], $ridx, 1);
+    }
+    staxx_start_drop($start, $name);
+    $data['start'] = $start;
+    return $data;
+  });
+}
+
 /** Remove one leaf name from a stacks-order list, if it is there at all. */
 function staxx_start_list_remove(array $list, string $leaf): array {
   $pos = array_search($leaf, $list, true);

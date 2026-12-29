@@ -239,9 +239,13 @@ function staxx_settings_degraded(): bool {
  * is ignored rather than obeyed, so a stale key an older build left behind,
  * or a hand edit, cannot quietly override the real setting sitting in the
  * store. Returns a flat key => string map.
+ *
+ * $reset forgets the answer, for a child of the long-running listener that
+ * must not act on what its parent read earlier.
  */
-function staxx_cfg(): array {
+function staxx_cfg(bool $reset = false): array {
   static $cfg = null;
+  if ($reset) $cfg = null;
   if ($cfg !== null) return $cfg;
 
   // INI_SCANNER_RAW: every value this plugin ever writes is already quoted,

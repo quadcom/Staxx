@@ -591,25 +591,9 @@ switch ($action) {
       staxx_fail($error);
     }
 
-    // Nothing left on disk to keep a place for — drop the stack from the
-    // stored order and its own service/wait entries with it. Same layering
-    // reason as stack-rename above: this has to happen here, not inside
-    // staxx_archive_stack().
-    $folder = staxx_path_folder($name);
-    $leaf   = staxx_path_leaf($name);
-    staxx_folders_update(function (array $data) use ($folder, $leaf, $name): array {
-      $start = $data['start'];
-      $start['stacks'][$folder] = staxx_start_list_remove($start['stacks'][$folder] ?? [], $leaf);
-      // A loose stack also has its own spot in the top-level order — gone
-      // once the stack itself is, or a later stack could inherit its place.
-      if ($folder === '') {
-        $ridx = array_search('stack:'.$leaf, $start['root'], true);
-        if ($ridx !== false) array_splice($start['root'], $ridx, 1);
-      }
-      staxx_start_drop($start, $name);
-      $data['start'] = $start;
-      return $data;
-    });
+    // Nothing left on disk to keep a place for. Same layering reason as
+    // stack-rename: this has to happen here, not inside staxx_archive_stack().
+    staxx_start_forget($name);
 
     staxx_reply(['ok' => true, 'archive' => $archive, 'note' => (string)$note]);
 
@@ -3219,14 +3203,19 @@ switch ($action) {
   case 'access-token-make':
     if (staxx_config_root() === '') staxx_fail('Choose a data store first; StaXX keeps the token there.');
     if ($action === 'access-token-make') {
-      $token = staxx_access_token_make();
+      // Never guessed: the wrong box's button would replace the other token.
+      $which = $_POST['which'] ?? '';
+      if ($which !== 'calls' && $which !== 'mcp') staxx_fail('Say which token to make.');
+      $token = staxx_access_token_make($which);
       if ($token === '') staxx_fail('The token could not be saved. Check the data store is writable.');
       staxx_access_sync();
       staxx_reply(['ok' => true, 'token' => $token]);
     }
-    $acSet = staxx_access_settings() ?? ['on' => false, 'port' => STAXX_ACCESS_PORT_DEFAULT];
+    $acSet = staxx_access_settings() ?? ['on' => false, 'mcp' => false, 'port' => STAXX_ACCESS_PORT_DEFAULT];
     staxx_reply(['ok' => true, 'on' => $acSet['on'], 'port' => $acSet['port']] + staxx_access_listening()
                 + ['address' => staxx_access_address($acSet['port']), 'token' => staxx_access_token(),
+                   'mcp' => ['on' => $acSet['mcp'], 'address' => staxx_access_address($acSet['port']).'/mcp',
+                             'token' => staxx_access_token('mcp')],
                    'log' => staxx_access_log_get()]);
 
   case 'webhook-server-get':

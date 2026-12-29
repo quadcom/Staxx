@@ -31,6 +31,9 @@ if (defined('STAXX_RECORD_KEEP')) return;
 // The newest unnamed automatic saves kept before pruning starts dropping the
 // oldest of them. A named version never counts against this.
 define('STAXX_RECORD_KEEP', 20);
+// The label on a version an AI assistant made. It only says who, so unlike a
+// name a person gave, it does not keep the version for ever.
+define('STAXX_RECORD_ASSISTANT', 'By an AI assistant');
 
 /**
  * The absolute path to a stack's history directory. Pure string-building —
@@ -394,8 +397,8 @@ function staxx_record_name(string $rel, int $n, string $label, string &$error): 
 }
 
 /**
- * Keep the newest 20 unnamed versions; a named version is never pruned and
- * does not count towards that limit. An index entry whose history file has
+ * Keep the newest 20 unnamed versions (an assistant's label counts as none); a
+ * named version is never pruned and does not count towards that limit. An index entry whose history file has
  * already vanished is dropped too, named or not — it is not a version
  * against a file that no longer exists.
  *
@@ -415,8 +418,9 @@ function staxx_record_prune(string $rel): void {
     else $vanished[] = $v;
   }
 
-  $named   = array_values(array_filter($present, fn($v) => $v['name'] !== ''));
-  $unnamed = array_values(array_filter($present, fn($v) => $v['name'] === ''));
+  $auto    = fn($v) => $v['name'] === '' || $v['name'] === STAXX_RECORD_ASSISTANT;
+  $named   = array_values(array_filter($present, fn($v) => !$auto($v)));
+  $unnamed = array_values(array_filter($present, $auto));
   usort($unnamed, fn($a, $b) => $b['n'] <=> $a['n']); // newest first
 
   $keepUnnamed = array_slice($unnamed, 0, STAXX_RECORD_KEEP);

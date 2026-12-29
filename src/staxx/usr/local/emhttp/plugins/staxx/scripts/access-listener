@@ -4,11 +4,13 @@
  *
  * It runs as root, because it must reach Docker, so it stays tiny: one short
  * request, one answer, close. No files are served and nothing in a request
- * chooses what is included or run; include/Access.php decides everything.
+ * chooses what is included; include/Access.php decides the webhook calls and
+ * include/Mcp.php the assistants' (POST /mcp). An assistant's call can take many
+ * seconds, so each is answered by a forked child and never holds up the port.
  *
- * Runs while the switch is on and a token exists, and stands down by itself when
- * either stops being true, the port or store changes, or an upgrade replaces
- * it. staxx_access_sync() is what starts it.
+ * Runs while either switch is on and has its token, and stands down by itself
+ * when that stops being true, the port or store changes, or an upgrade replaces
+ * it; calls already with a child finish first. staxx_access_sync() starts it.
  *   php /usr/local/emhttp/plugins/staxx/scripts/access-listener
  *
  * This program is free software; you can redistribute it and/or
@@ -21,17 +23,18 @@ if (php_sapi_name() !== 'cli') {
   exit(1);
 }
 
-require_once '/usr/local/emhttp/plugins/staxx/include/Access.php';
+require_once '/usr/local/emhttp/plugins/staxx/include/Mcp.php';
 
-const MAX_OPEN = 16, MAX_HEAD = 8192, MAX_BODY = 4096, SECONDS = 5;
+const MAX_OPEN = 16, MAX_HEAD = 8192, MAX_BODY = 4096, SECONDS = 5, MAX_CHILDREN = 4;
 
 $dir = staxx_access_dir();
 $settings = staxx_access_settings();
-if ($settings === null || !$settings['on'] || !staxx_private_dir($dir)) exit(0);
+if ($settings === null || (!$settings['on'] && !$settings['mcp']) || !staxx_private_dir($dir)) exit(0);
 
 // One listener at a time. The lock drops by itself when a process dies; the
 // retries cover the one being replaced still on its way out.
-$lock = fopen($dir.'/listener.lock', 'c');
+// 'e' keeps it out of the jobs a call starts, which outlive this process.
+$lock = fopen($dir.'/listener.lock', 'ce');
 for ($i = 0; !flock($lock, LOCK_EX | LOCK_NB); $i++) {
   if ($i >= 30) exit(0);
   usleep(100000);
@@ -51,12 +54,15 @@ stream_set_blocking($server, false);
 file_put_contents($dir.'/port', (string)$port);
 file_put_contents($dir.'/listener.pid', (string)getmypid());
 
-$watched = [__FILE__, '/usr/local/emhttp/plugins/staxx/include/Access.php'];
+$watched = [__FILE__, '/usr/local/emhttp/plugins/staxx/include/Access.php',
+            '/usr/local/emhttp/plugins/staxx/include/Mcp.php', '/usr/local/emhttp/plugins/staxx/include/McpGuard.php'];
 $stamp = function () use ($watched): array {
   clearstatcache();
   return array_map(fn($f) => (int)@filemtime($f), $watched);
 };
 $mine = $stamp();
+
+function is_mcp(string $path): bool { return explode('?', $path, 2)[0] === '/mcp'; }
 
 /** True when a request is complete (or hopeless, leaving 'request' null). */
 function parse_request(array &$c): bool {
@@ -73,7 +79,8 @@ function parse_request(array &$c): bool {
   }
   // A GET, or a POST with nothing to say, carries no length.
   $length = $headers['content-length'] ?? '0';
-  if (isset($headers['transfer-encoding']) || !ctype_digit($length) || (int)$length > MAX_BODY) return true;
+  $max = is_mcp($m[2]) ? STAXX_MCP_BODY_MAX : MAX_BODY;
+  if (isset($headers['transfer-encoding']) || !ctype_digit($length) || (int)$length > $max) return true;
   $body = (string)substr($c['in'], $end + 4);
   if (strlen($body) < (int)$length) {
     if (empty($c['continued']) && stripos($headers['expect'] ?? '', '100-continue') !== false) {
@@ -88,8 +95,9 @@ function parse_request(array &$c): bool {
 }
 
 function http_text(array $res): string {
-  $reason = [200 => 'OK', 202 => 'Accepted', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 409 => 'Conflict',
-             429 => 'Too Many Requests', 503 => 'Service Unavailable'][$res['status']] ?? 'Error';
+  $reason = [200 => 'OK', 202 => 'Accepted', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found',
+             405 => 'Method Not Allowed', 409 => 'Conflict', 429 => 'Too Many Requests', 500 => 'Internal Server Error',
+             503 => 'Service Unavailable'][$res['status']] ?? 'Error';
   $out = 'HTTP/1.1 '.$res['status'].' '.$reason."\r\n";
   foreach ($res['headers'] as $name => $value) $out .= $name.': '.$value."\r\n";
   return $out.'Content-Length: '.strlen($res['body'])."\r\nConnection: close\r\n\r\n".$res['body'];
@@ -102,10 +110,93 @@ function drop(array &$open, int $n): void {
   unset($open[$n]);
 }
 
+/** Write a whole answer to a blocking socket and end the connection. */
+function send_all($sock, string $text): void {
+  stream_set_blocking($sock, true);
+  stream_set_timeout($sock, 10);
+  while ($text !== '') {
+    $sent = @fwrite($sock, $text);
+    if (!$sent) break;
+    $text = (string)substr($text, $sent);
+  }
+  // Also ends it for any job the call started, which holds a copy of the handle.
+  @stream_socket_shutdown($sock, STREAM_SHUT_RDWR);
+}
+
+/** Forget finished children and stop any that has run too long. */
+function reap(array &$kids, int $limit): void {
+  foreach ($kids as $pid => $k) {
+    if (pcntl_waitpid($pid, $status, WNOHANG) === 0) {
+      if (time() - $k['since'] > $limit) posix_kill($pid, SIGKILL);
+      continue;
+    }
+    if (!pcntl_wifexited($status) || pcntl_wexitstatus($status) !== 0) {
+      send_all($k['sock'], http_text(staxx_mcp_http_error(500, -32603, 'StaXX gave up on that call.')));
+    }
+    @fclose($k['sock']);
+    unset($kids[$pid]);
+  }
+}
+
+/**
+ * An assistant's request. Returns the answer to send now, or null when a child
+ * has taken the connection over.
+ */
+function mcp_request(array $request, int $n): ?array {
+  global $open, $kids, $server, $runtime, $limit;
+  $refused = staxx_mcp_gate($request, $runtime);
+  if ($refused !== null) return $refused;
+  // Without pcntl the port waits while the call runs.
+  if (!function_exists('pcntl_fork')) {
+    staxx_cfg(true);
+    staxx_scan_stacks_reset();
+    return staxx_mcp_respond($request);
+  }
+  $busy = staxx_mcp_http_error(503, -32603, 'StaXX is busy with other calls. Try again shortly.', ['Retry-After' => '5']);
+  // One that has just answered holds its place for the moment it takes to exit.
+  for ($i = 0; $i < 20 && count($kids) >= MAX_CHILDREN; $i++) {
+    reap($kids, $limit);
+    if (count($kids) >= MAX_CHILDREN) usleep(10000);
+  }
+  if (count($kids) >= MAX_CHILDREN) return $busy;
+  $pid = pcntl_fork();
+  if ($pid === -1) return $busy;
+  if ($pid > 0) {
+    $kids[$pid] = ['sock' => $open[$n]['sock'], 'since' => time()];
+    unset($open[$n]);
+    return null;
+  }
+
+  // The child: its own limit, none of the parent's other handles, nothing remembered.
+  pcntl_signal(SIGTERM, SIG_DFL);
+  pcntl_signal(SIGALRM, SIG_DFL);
+  pcntl_alarm($limit);
+  $sock = $open[$n]['sock'];
+  fclose($server);
+  foreach ($open as $i => $c) if ($i !== $n) fclose($c['sock']);
+  foreach ($kids as $k) fclose($k['sock']);
+  staxx_cfg(true);
+  try {
+    $answer = staxx_mcp_respond($request);
+  } catch (Throwable $e) {
+    error_log('StaXX: an assistant call failed: '.$e->getMessage());
+    $answer = staxx_mcp_http_error(500, -32603, 'StaXX could not answer that just now.');
+  }
+  send_all($sock, http_text($answer));
+  exit(0);
+}
+
 $open = [];
 $runtime = [];
+$kids = [];
+$limit = staxx_access_env('STAXX_MCP_CHILD_SECS', 120);
+$stop = false;
+if (function_exists('pcntl_signal')) {
+  pcntl_async_signals(true);
+  pcntl_signal(SIGTERM, function () { global $stop; $stop = true; });
+}
 $checked = time();
-while (true) {
+while (!$stop) {
   $read  = count($open) < MAX_OPEN ? ['server' => $server] : [];
   $write = [];
   foreach ($open as $n => $c) {
@@ -131,7 +222,9 @@ while (true) {
     if (!parse_request($open[$n])) continue;
     // Anything that is not a plain request gets the same refusal as a stranger.
     $request = $open[$n]['request'] ?? ['method' => '', 'path' => '', 'headers' => [], 'body' => '', 'ip' => $open[$n]['ip']];
-    $open[$n]['out'] = http_text(staxx_access_handle($request, $runtime));
+    $answer = is_mcp($request['path']) ? mcp_request($request, $n) : staxx_access_handle($request, $runtime);
+    if ($answer === null) continue;
+    $open[$n]['out'] = http_text($answer);
     $open[$n]['until'] = time() + SECONDS;
   }
 
@@ -145,17 +238,27 @@ while (true) {
   }
 
   $now = time();
+  if ($kids) reap($kids, $limit);
   foreach ($open as $n => $c) if ($now > $c['until']) drop($open, $n);
 
   if ($now - $checked < 2) continue;
   $checked = $now;
   $s = staxx_access_settings();
   // A store that cannot be read for a moment changes nothing.
-  if ($s !== null && (!$s['on'] || $s['port'] !== $port || $s['store'] !== $settings['store']
-                      || staxx_access_token() === '')) break;
+  if ($s !== null && ($s['port'] !== $port || $s['store'] !== $settings['store']
+                      || !(($s['on'] && staxx_access_token() !== '') || ($s['mcp'] && staxx_access_token('mcp') !== '')))) break;
   if ($stamp() !== $mine) break;
-  if ((int)@file_get_contents($dir.'/listener.pid') !== getmypid()) exit(0);
+  if ((int)@file_get_contents($dir.'/listener.pid') !== getmypid()) break;
 }
 
-@unlink($dir.'/listener.pid');
-@unlink($dir.'/port');
+fclose($server);
+if ((int)@file_get_contents($dir.'/listener.pid') === getmypid()) {
+  @unlink($dir.'/listener.pid');
+  @unlink($dir.'/port');
+}
+// A replacement may start at once; the calls still running are seen to their end.
+flock($lock, LOCK_UN);
+while ($kids) {
+  reap($kids, $limit);
+  usleep(100000);
+}

@@ -1,13 +1,13 @@
 <?PHP
 /* StaXX — incoming calls: another program on the home network reads a
  * container's status or logs, or restarts it, through StaXX's own port
- * (PLAN_265).
+ * (PLAN_265). The port also carries include/Mcp.php (PLAN_266).
  * Copyright 2026, StaXX contributors.
  *
  * One token covers every container; three switches in Settings say what it
- * may do. scripts/access-listener owns the port and everything it decides is
- * here. staxx_access_decide() is pure, so every refusal can be driven without
- * Docker.
+ * may do. AI assistants have a switch and a token of their own.
+ * scripts/access-listener owns the port and everything it decides is here.
+ * staxx_access_decide() is pure, so every refusal can be driven without Docker.
  *
  * The listener runs for weeks, so nothing on its path may trust a per-request
  * memory (staxx_cfg() and the update state are both remembered for ever).
@@ -52,7 +52,7 @@ function staxx_access_env(string $name, int $default): int {
  * The settings as the files say right now. null when a data store is chosen
  * but cannot be read, so a caller leaves things as they are.
  *
- * @return array{on:bool,port:int,status:bool,restart:bool,logs:bool,checks:bool,store:string}|null
+ * @return array{on:bool,mcp:bool,look:bool,run:bool,change:bool,port:int,status:bool,restart:bool,logs:bool,checks:bool,store:string}|null
  */
 function staxx_access_settings(): ?array {
   clearstatcache();
@@ -63,6 +63,10 @@ function staxx_access_settings(): ?array {
   $port = (int)($cfg['ACCESS_PORT'] ?? 0);
   return [
     'on'      => $root !== '' && ($cfg['ACCESS_CALLS'] ?? 'off') === 'on',
+    'mcp'     => $root !== '' && ($cfg['MCP_CALLS'] ?? 'off') === 'on',
+    'look'    => ($cfg['MCP_LOOK'] ?? 'on') === 'on',
+    'run'     => ($cfg['MCP_RUN'] ?? 'off') === 'on',
+    'change'  => ($cfg['MCP_CHANGE'] ?? 'off') === 'on',
     'port'    => ($port >= 1024 && $port <= 65535) ? $port : STAXX_ACCESS_PORT_DEFAULT,
     'status'  => ($cfg['ACCESS_STATUS'] ?? 'on') === 'on',
     'restart' => ($cfg['ACCESS_RESTART'] ?? 'off') === 'on',
@@ -74,15 +78,20 @@ function staxx_access_settings(): ?array {
 
 /* ------------------------------------------------------------------ token -- */
 
-function staxx_access_token(): string {
-  $t = staxx_webhook_load_json(staxx_webhook_file('access-token.json'))['token'] ?? '';
+/** 'calls' is the webhooks' token, 'mcp' the AI assistants'. */
+function staxx_access_token_file(string $which): string {
+  return staxx_webhook_file($which === 'mcp' ? 'mcp-token.json' : 'access-token.json');
+}
+
+function staxx_access_token(string $which = 'calls'): string {
+  $t = staxx_webhook_load_json(staxx_access_token_file($which))['token'] ?? '';
   return is_string($t) ? $t : '';
 }
 
-/** Make or replace the token; '' when it could not be saved. */
-function staxx_access_token_make(): string {
+/** Make or replace a token; '' when it could not be saved. */
+function staxx_access_token_make(string $which = 'calls'): string {
   $token = bin2hex(random_bytes(32));
-  $ok = staxx_webhook_edit(staxx_webhook_file('access-token.json'), function (array &$d) use ($token) { $d = ['token' => $token]; });
+  $ok = staxx_webhook_edit(staxx_access_token_file($which), function (array &$d) use ($token) { $d = ['token' => $token]; });
   return $ok ? $token : '';
 }
 
@@ -219,6 +228,13 @@ function staxx_access_own_networks(): array {
   return $out;
 }
 
+/** Not from the home network, or passed on by a proxy that hides where from. */
+function staxx_access_outsider(array $request, array $ownNetworks): bool {
+  if (!staxx_access_caller_ok((string)($request['ip'] ?? ''), $ownNetworks)) return true;
+  foreach (['x-forwarded-for', 'x-real-ip', 'forwarded'] as $h) if (isset($request['headers'][$h])) return true;
+  return false;
+}
+
 /* --------------------------------------------------------------- decision -- */
 
 function staxx_access_answer(int $status, string $result, string $message, array $more = []): array {
@@ -252,8 +268,7 @@ function staxx_access_decide(array $request, array $context): array {
   $seen = (($request['method'] ?? '') === 'POST' ? 'POST ' : 'GET ').$path;
   $refused['request'] = $seen;
   if (($request['method'] ?? '') !== ($do === 'restart' ? 'POST' : 'GET')) return $refused;
-  if (!staxx_access_caller_ok((string)($request['ip'] ?? ''), (array)$context['ownNetworks'])) return $refused;
-  foreach (['x-forwarded-for', 'x-real-ip', 'forwarded'] as $h) if (isset($headers[$h])) return $refused;
+  if (staxx_access_outsider($request, (array)$context['ownNetworks'])) return $refused;
   $token = (string)($context['token'] ?? '');
   if ($token === '' || !hash_equals('Bearer '.$token, (string)($headers['authorization'] ?? ''))) return $refused;
 
@@ -394,13 +409,14 @@ function staxx_access_log_file(): string {
   return staxx_private_dir(staxx_access_dir()) ? staxx_access_dir().'/calls.json' : '';
 }
 
-/** Add a call; repeats of one status call fold into a line with a count. */
+/** Add a call; repeats of a status call or an assistant's look fold into a line with a count. */
 function staxx_access_log_add(array $entry): void {
   staxx_webhook_edit(staxx_access_log_file(), function (array &$d) use ($entry) {
     $entry['count'] = 1;
-    if (strncmp($entry['request'], 'GET /status', 11) === 0) {
+    if (strncmp($entry['request'], 'GET /status', 11) === 0 || !empty($entry['fold'])) {
       foreach ($d as $i => $old) {
-        if ($old['request'] === $entry['request'] && $old['ip'] === $entry['ip'] && $old['result'] === $entry['result']) {
+        if ($old['request'] === $entry['request'] && $old['ip'] === $entry['ip'] && $old['result'] === $entry['result']
+            && $old['container'] === $entry['container']) {
           $entry['count'] = $old['count'] + 1;
           unset($d[$i]);
           break;
@@ -410,6 +426,14 @@ function staxx_access_log_add(array $entry): void {
     $d[] = $entry;
     $d = array_slice(array_values($d), -STAXX_ACCESS_LOG_KEEP);
   });
+}
+
+/** A refused caller: one line per address per minute, so noise cannot push the real calls out. */
+function staxx_access_log_stranger(array $entry, array &$runtime): void {
+  $runtime['strangers'] = array_filter($runtime['strangers'] ?? [], fn($t) => $entry['time'] - $t < 60);
+  if (isset($runtime['strangers'][$entry['ip']]) || count($runtime['strangers']) >= 100) return;
+  $runtime['strangers'][$entry['ip']] = $entry['time'];
+  staxx_access_log_add($entry);
 }
 
 /** Newest first. */
@@ -431,8 +455,10 @@ function staxx_access_handle(array $request, array &$runtime): array {
     if ($now - $runtime['ownAt'] >= 60) { $runtime['own'] = staxx_access_own_networks(); $runtime['ownAt'] = $now; }
     $settings = staxx_access_settings() ?? ['status' => false, 'restart' => false, 'logs' => false, 'checks' => false];
     // Token and restart times are read per call, so a replaced token stops working at once.
+    // Listening for assistants alone, every other address is refused like a stranger's.
     $d = staxx_access_decide($request, [
-      'token' => staxx_access_token(), 'ownNetworks' => $runtime['own'], 'now' => $now, 'ticks' => $settings,
+      'token' => !empty($settings['mcp']) && empty($settings['on']) ? '' : staxx_access_token(),
+      'ownNetworks' => $runtime['own'], 'now' => $now, 'ticks' => $settings,
       'counters' => $runtime['counters'], 'lastRestart' => array_map(fn($r) => (int)($r['at'] ?? 0), staxx_access_restarts()),
     ]);
 
@@ -475,16 +501,8 @@ function staxx_access_handle(array $request, array &$runtime): array {
     $entry = ['time' => $now, 'ip' => $ip, 'request' => $d['request'], 'container' => $d['name'],
               'reason' => $d['params']['reason'] ?? '', 'result' => $d['result'], 'message' => $d['message']];
     if ($d['status'] === 202) $entry += ['id' => $callId, 'back' => 'working'];
-    if ($d['result'] !== 'refused') {
-      staxx_access_log_add($entry);
-    } else {
-      // One line per address per minute, so noise cannot push the real calls out.
-      $runtime['strangers'] = array_filter($runtime['strangers'], fn($t) => $now - $t < 60);
-      if (!isset($runtime['strangers'][$ip]) && count($runtime['strangers']) < 100) {
-        $runtime['strangers'][$ip] = $now;
-        staxx_access_log_add($entry);
-      }
-    }
+    if ($d['result'] !== 'refused') staxx_access_log_add($entry);
+    else staxx_access_log_stranger($entry, $runtime);
     return staxx_access_response($d['status'], ['result' => $d['result'], 'message' => $d['message']] + $extra, $d['headers']);
   } catch (Throwable $e) {
     error_log('StaXX: an incoming call failed: '.$e->getMessage());
@@ -592,14 +610,17 @@ function staxx_access_listening(?array $settings = null): array {
 }
 
 /**
- * Start, stop or restart the listener to match the switch, the port and the
- * token. Called after a settings save, a new token and once a minute by the
- * app watch. Turning the switch on is what makes the first token.
+ * Start, stop or restart the listener to match the two switches, the port and
+ * the tokens. Called after a settings save, a new token and once a minute by the
+ * app watch. Turning a switch on is what makes its first token.
  */
 function staxx_access_sync(): void {
   $s = staxx_access_settings();
   if ($s === null) return;
-  $want = $s['on'] && (staxx_access_token() !== '' || staxx_access_token_make() !== '');
+  // Both are asked, so each switch gets its token.
+  $calls = $s['on'] && (staxx_access_token() !== '' || staxx_access_token_make() !== '');
+  $mcp   = $s['mcp'] && (staxx_access_token('mcp') !== '' || staxx_access_token_make('mcp') !== '');
+  $want  = $calls || $mcp;
   $pid  = staxx_access_pid();
   if ($pid && $want && (int)@file_get_contents(staxx_access_dir().'/port') === $s['port']) return;
   if ($pid) staxx_sh('kill '.$pid, 5);

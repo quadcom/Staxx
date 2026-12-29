@@ -6204,6 +6204,292 @@
   }
 
   /* =====================================================================
+   * PLAN_265 / PLAN_266 — Settings → Integrations: "Let other programs call
+   * StaXX" and "AI assistants (MCP)". The switches, ticks and port are real
+   * settings (rows in SETTINGS_ROWS), so Save and dirty tracking treat them
+   * like any other; the address, token and recent calls come from
+   * access-state and only ever fill their own slots, so the port box being
+   * typed in is never redrawn.
+   * ===================================================================== */
+
+  var AC_DEFAULTS = {
+    ACCESS_CALLS: 'off', ACCESS_PORT: '7830', ACCESS_STATUS: 'on', ACCESS_RESTART: 'off', ACCESS_LOGS: 'off',
+    MCP_CALLS: 'off', MCP_LOOK: 'on', MCP_RUN: 'off', MCP_CHANGE: 'off'
+  };
+  var AC_LOG_SHOWN = 20;
+  // data: the last good access-state answer. logOpen: null until the person
+  // opens or closes Recent calls themselves.
+  var acState = { data: null, error: '', logOpen: null, asked: 0 };
+
+  function acBoxesHtml(values) {
+    function attr(key) { return 'id="staxx-setting-' + key.toLowerCase().replace(/_/g, '-') + '"'; }
+    function sw(key, text) {
+      return '<label class="staxx-switch"><input type="checkbox" role="switch" ' + attr(key) +
+             ' data-on="on" data-off="off"' + (values[key] === 'on' ? ' checked' : '') + '>' +
+             '<span class="staxx-switch-track" aria-hidden="true"></span>' +
+             '<span class="staxx-switch-text">' + text + '</span></label>';
+    }
+    function tick(key, word) {
+      return '<label class="staxx-tickopt staxx-flagopt"><input type="checkbox" ' + attr(key) +
+             ' data-on="on" data-off="off"' + (values[key] === 'on' ? ' checked' : '') + '>' +
+             '<svg class="staxx-tickmark staxx-tickmark--tick" viewBox="0 0 16 16" aria-hidden="true">' +
+             '<path d="M2.5 8.6 L6.2 12.3 L13.5 3.7"></path></svg>' +
+             '<svg class="staxx-tickmark staxx-tickmark--cross" viewBox="0 0 16 16" aria-hidden="true">' +
+             '<path d="M4 4 L12 12 M12 4 L4 12"></path></svg>' +
+             '<span class="staxx-tickword">' + word + '</span></label>';
+    }
+    function slots(which) {
+      return '<span class="staxx-ac-label">Address</span><div class="staxx-ac-slot" data-ac-address="' + which + '"></div>' +
+             '<span class="staxx-ac-label">Token</span><div class="staxx-ac-slot" data-ac-token="' + which + '"></div>';
+    }
+    return '<div class="staxx-field staxx-ac" data-key="access-calls" data-ac="calls">' +
+        '<span>Let other programs call StaXX</span>' +
+        sw('ACCESS_CALLS', 'Answer calls from my home network') +
+        '<div class="staxx-ac-ticks" data-ac-dim="calls"><span>They can</span>' +
+          tick('ACCESS_STATUS', 'Read status') + tick('ACCESS_RESTART', 'Restart containers') +
+          tick('ACCESS_LOGS', 'Read logs') + '</div>' +
+        '<div class="staxx-ac-grid" data-ac-dim="port">' +
+          '<span class="staxx-ac-label">Port</span><div class="staxx-ac-slot">' +
+            '<input type="text" inputmode="numeric" class="staxx-input staxx-ac-port" ' + attr('ACCESS_PORT') +
+              ' aria-label="Port" spellcheck="false"' + NOFILL + ' value="' + esc(values.ACCESS_PORT) + '">' +
+            '<span data-ac-listen role="status"></span></div>' +
+        '</div>' +
+        '<div class="staxx-ac-grid" data-ac-dim="calls">' + slots('calls') + '</div>' +
+        '<details class="staxx-ac-log" data-ac-log><summary>Recent calls</summary><div data-ac-calls></div></details>' +
+        '<span class="staxx-hint">For a script, a dashboard or a monitoring tool that should check on your ' +
+          'containers. The token covers every container, so give it only to programs you trust: calls cross your ' +
+          'network unencrypted, and logs can contain passwords. A container can be restarted this way once an ' +
+          'hour at most.</span>' +
+      '</div>' +
+      '<div class="staxx-field staxx-ac" data-key="access-mcp" data-ac="mcp">' +
+        '<span>AI assistants (MCP)</span>' +
+        sw('MCP_CALLS', 'Let an AI assistant on my home network use StaXX') +
+        '<div class="staxx-ac-ticks" data-ac-dim="mcp"><span>It can</span>' +
+          tick('MCP_LOOK', 'Look') + tick('MCP_RUN', 'Start, stop and update') +
+          tick('MCP_CHANGE', 'Create and change stacks') + '</div>' +
+        '<div class="staxx-ac-grid" data-ac-dim="mcp">' + slots('mcp') +
+          '<span class="staxx-ac-label" data-ac-connect hidden>Connect Claude Code</span>' +
+          '<div class="staxx-ac-slot" data-ac-connect data-ac-command hidden></div></div>' +
+        '<span class="staxx-hint">It uses the port above, with a token of its own. An assistant cannot add ' +
+          'settings that reach the server itself, such as the Docker socket or privileged mode; those stay yours ' +
+          'to add in the editor. What it reads goes to the company that runs the assistant. StaXX hides ' +
+          'passwords it recognises, but not those in logs.</span>' +
+      '</div>';
+  }
+
+  function acControl(key) {
+    return document.getElementById('staxx-setting-' + key.toLowerCase().replace(/_/g, '-'));
+  }
+
+  // The server's address with the port as it is typed now.
+  function acAddress(which) {
+    var d = acState.data;
+    var address = String((d && (which === 'mcp' ? d.mcp && d.mcp.address : d.address)) || '');
+    var port = acControl('ACCESS_PORT');
+    var typed = port ? port.value.trim() : '';
+    return /^\d+$/.test(typed) ? address.replace(/:\d+(?=\/|$)/, ':' + typed) : address;
+  }
+
+  function acToken(which) {
+    var d = acState.data;
+    return String((d && (which === 'mcp' ? d.mcp && d.mcp.token : d.token)) || '');
+  }
+
+  function acCommand() {
+    return 'claude mcp add --transport http staxx ' + acAddress('mcp') +
+           ' --header "Authorization: Bearer ' + acToken('mcp') + '"';
+  }
+
+  function acButton(act, which, text) {
+    return '<button type="button" class="staxx-btn staxx-btn--small" data-ac-act="' + act + '" data-which="' +
+           which + '">' + text + '</button>';
+  }
+
+  function acValueHtml(value, which, what) {
+    return '<code class="staxx-ac-value">' + esc(value) + '</code>' +
+           (value ? acButton('copy-' + what, which, 'Copy') : '');
+  }
+
+  function acPortStatus() {
+    var d = acState.data, open = settingsOpenValues;
+    var calls = acControl('ACCESS_CALLS'), mcp = acControl('MCP_CALLS'), port = acControl('ACCESS_PORT');
+    if (!open || !calls || !mcp || !port || !(calls.checked || mcp.checked)) return '';
+    var savedOn = open.ACCESS_CALLS === 'on' || open.MCP_CALLS === 'on';
+    if (!savedOn || port.value.trim() !== String(open.ACCESS_PORT)) return 'Starts when you save';
+    if (!d) return '';
+    if (d.listening) return '✓ Listening';
+    return d.problem || 'Not listening yet.';
+  }
+
+  function acCallWords(e) {
+    var request = String(e.request || ''), name = String(e.container || '');
+    var m = /^(?:GET|POST) \/(status|restart|logs)(?:\/(.+))?$/.exec(request);
+    var words;
+    if (m) {
+      var who = m[2] || name;
+      words = m[1] === 'restart' ? 'Restart ' + who
+            : m[1] === 'logs' ? 'Logs of ' + who
+            : who ? 'Status of ' + who : 'Status';
+    } else {
+      var tool = request.replace(/^(?:POST )?\/?(?:mcp|assistant)\b[\s:\/]*/i, '');
+      if (name && tool.indexOf(name) === -1) tool = (tool + ' ' + name).trim();
+      words = tool ? 'Assistant: ' + tool : 'Assistant';
+    }
+    return e.count > 1 ? words + ', ' + e.count + ' times' : words;
+  }
+
+  function acOutcome(e) {
+    if (e.result === 'accepted') {
+      return e.back === 'back' ? 'Restarted, and it came back'
+           : e.back === 'failed' ? 'Restarted, but it did not stay up' : 'Restarting';
+    }
+    if (e.result === 'ok') return 'Answered';
+    return 'Refused: ' + (e.message || e.result || '');
+  }
+
+  function acLogHtml() {
+    if (acState.error) return '<p>' + esc(acState.error) + '</p>';
+    if (!acState.data) return '<p>Looking…</p>';
+    var log = (acState.data.log || []).slice(0, AC_LOG_SHOWN);
+    if (!log.length) return '<p>No calls yet.</p>';
+    return '<table><tbody>' + log.map(function (e) {
+      return '<tr><td>' + esc(whWhen(e.time)) + '</td><td>' + esc(e.ip) + '</td><td>' +
+             esc(acCallWords(e)) + '</td><td>' + esc(acOutcome(e)) + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  }
+
+  // Fills every slot from what the form and the last answer say now.
+  function acRefresh() {
+    var first = settingsBody && settingsBody.querySelector('[data-ac="calls"]');
+    if (!first) return;
+    var calls = acControl('ACCESS_CALLS'), mcp = acControl('MCP_CALLS');
+    var on = { calls: calls.checked, mcp: mcp.checked, port: calls.checked || mcp.checked };
+    keepScroll(settingsBody, function () {
+      Array.prototype.forEach.call(settingsBody.querySelectorAll('[data-ac-dim]'), function (el) {
+        el.classList.toggle('staxx-ac-dim', !on[el.dataset.acDim]);
+      });
+      // Written only when it changes, so a text selection is not dropped by
+      // every keystroke elsewhere in Settings.
+      function put(el, html) {
+        if (el && el.staxxHtml !== html) { el.innerHTML = html; el.staxxHtml = html; }
+      }
+      put(first.querySelector('[data-ac-listen]'), esc(acPortStatus()));
+      ['calls', 'mcp'].forEach(function (which) {
+        var token = acToken(which);
+        put(settingsBody.querySelector('[data-ac-address="' + which + '"]'),
+          acState.data ? acValueHtml(acAddress(which), which, 'address') : esc(acState.error || 'Looking…'));
+        put(settingsBody.querySelector('[data-ac-token="' + which + '"]'),
+          !acState.data ? esc(acState.error || 'Looking…')
+            : token ? acValueHtml(token, which, 'token') + acButton('replace', which, 'Replace')
+            : acButton('make', which, 'Make a token'));
+      });
+      var mcpToken = acToken('mcp');
+      Array.prototype.forEach.call(settingsBody.querySelectorAll('[data-ac-connect]'), function (el) {
+        el.hidden = !mcpToken;
+      });
+      put(settingsBody.querySelector('[data-ac-command]'),
+        mcpToken ? acValueHtml(acCommand(), 'mcp', 'command') : '');
+      put(first.querySelector('[data-ac-calls]'), acLogHtml());
+    });
+  }
+
+  function loadAccess() {
+    if (!settingsBody || !settingsBody.querySelector('[data-ac]')) return Promise.resolve();
+    var asked = ++acState.asked;
+    acRefresh();
+    return call('access-state', {}).then(function (r) {
+      if (asked !== acState.asked) return;
+      if (r && r.ok) {
+        var firstAnswer = !acState.data;
+        acState.data = r;
+        acState.error = '';
+        var log = settingsBody.querySelector('[data-ac-log]');
+        if (log && firstAnswer && acState.logOpen === null) log.open = !!(r.log && r.log.length);
+      } else {
+        acState.data = null;
+        acState.error = (r && r.error) || 'This could not be read from the server.';
+      }
+      acRefresh();
+    });
+  }
+
+  // navigator.clipboard is absent on a plain-http webGUI, so the hidden box
+  // and execCommand come first. The box sits inside the dialog: everything
+  // outside an open modal cannot be selected.
+  function acCopy(btn, text) {
+    var said = function (ok) {
+      btn.textContent = ok ? 'Copied' : 'Could not copy';
+      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+    };
+    var tmp = document.createElement('textarea');
+    tmp.value = text;
+    tmp.setAttribute('readonly', '');
+    tmp.setAttribute('style', 'position:fixed;left:-9999px;top:0;');
+    settingsModal.appendChild(tmp);
+    tmp.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    settingsModal.removeChild(tmp);
+    btn.focus({ preventScroll: true });
+    if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { said(true); }, function () { said(false); });
+      return;
+    }
+    said(ok);
+  }
+
+  function acMakeToken(which) {
+    settingsMsg.textContent = '';
+    settingsMsg.classList.remove('staxx-settings-msg--bad');
+    call('access-token-make', { which: which }).then(function (r) {
+      if (r && r.ok && r.token) {
+        if (acState.data) {
+          if (which === 'mcp') (acState.data.mcp = acState.data.mcp || {}).token = r.token;
+          else acState.data.token = r.token;
+          acRefresh();
+        }
+        loadAccess();
+      } else {
+        settingsMsg.textContent = (r && r.error) || 'The token could not be made.';
+        settingsMsg.classList.add('staxx-settings-msg--bad');
+      }
+    });
+  }
+
+  function acOnClick(event) {
+    var summary = event.target.closest('[data-ac-log] > summary');
+    if (summary) {
+      // Read before the browser flips it: closed now means it is opening.
+      acState.logOpen = !summary.parentNode.open;
+      if (acState.logOpen) loadAccess();
+      return;
+    }
+    var btn = event.target.closest('[data-ac-act]');
+    if (!btn) return;
+    var act = btn.dataset.acAct, which = btn.dataset.which;
+    if (act === 'copy-address') acCopy(btn, acAddress(which));
+    else if (act === 'copy-token') acCopy(btn, acToken(which));
+    else if (act === 'copy-command') acCopy(btn, acCommand());
+    else if (act === 'make') acMakeToken(which);
+    else if (act === 'replace') {
+      askConfirm({
+        title: 'Replace the token?',
+        bodyHtml: '<p>Any program holding the old one stops working until you give it the new one.</p>',
+        goLabel: 'Replace it'
+      }).then(function (go) {
+        closeConfirm();
+        if (go) acMakeToken(which);
+      });
+    }
+  }
+
+  if (settingsBody) {
+    settingsBody.addEventListener('click', acOnClick);
+    settingsBody.addEventListener('input', acRefresh);
+    settingsBody.addEventListener('change', acRefresh);
+  }
+
+  /* =====================================================================
    * PLAN_188 part D — the editor's own Pinned choice, and releasing one
    * from here. Both are reached only from the "When" row's own radios
    * (formHost's 'change' handler below); neither is a bulk-panel or row-
@@ -30231,6 +30517,12 @@
     });
     Array.prototype.splice.apply(SETTINGS_ROWS, [at, 0].concat(rows));
   })();
+  // PLAN_265/266: acBoxesHtml() draws these controls itself; the rows are here
+  // so Save and dirty tracking see them. `within` keeps the general layout
+  // from drawing them a second time.
+  Object.keys(AC_DEFAULTS).forEach(function (key) {
+    SETTINGS_ROWS.push({ key: key, control: 'access', tab: 'registries', within: 'access-boxes' });
+  });
   SETTINGS_ROWS.forEach(function (row) {
     row.id = 'staxx-setting-' + row.key.toLowerCase().replace(/_/g, '-');
   });
@@ -31667,6 +31959,7 @@
     // needing its own copy of this line.
     if (tab === 'selftest') runSelfTest();
     if (tab === 'about') loadAbout();
+    if (tab === 'registries') loadAccess();
   }
 
   // Settings → About: version, Docker Compose and credits, all from the
@@ -31722,6 +32015,14 @@
         failed('Could not open Settings', res.error || 'The server did not return anything usable.');
         return;
       }
+      // A missing value would read as a change the moment the box is drawn.
+      Object.keys(AC_DEFAULTS).forEach(function (key) {
+        if (!res.settings[key]) res.settings[key] = AC_DEFAULTS[key];
+        else res.settings[key] = String(res.settings[key]);
+      });
+      acState.data = null;
+      acState.error = '';
+      acState.logOpen = null;
       settingsOpenValues = res.settings;
       settingsNotifyOverrule = res.notifyOverrule !== false;
       settingsMsg.textContent = '';
@@ -31828,7 +32129,8 @@
             '</div>';
         }
         // PLAN_261 — the server-wide webhooks, last on the Integrations tab.
-        if (tab === 'registries') rowsHtml += whServerBlockHtml();
+        // PLAN_265/266 — the two calling boxes follow them.
+        if (tab === 'registries') rowsHtml += whServerBlockHtml() + acBoxesHtml(res.settings);
         return '<div class="staxx-settings-pane" data-pane="' + tab + '">' + rowsHtml + '</div>';
       }).join('');
       settingsSave.disabled = true;
@@ -31936,9 +32238,26 @@
         return;
       }
 
-      // Every setting that does not set reload takes effect on the server
-      // side alone, so none of them change anything already on screen and
-      // closing is the whole of a successful save.
+      // A change to who may call stays open: the token, the address and
+      // whether the port is listening are only known once it is saved.
+      var callingChanged = Object.keys(AC_DEFAULTS).some(function (key) {
+        return fields[key] !== settingsOpenValues[key];
+      });
+      if (callingChanged) {
+        Object.keys(fields).forEach(function (key) { settingsOpenValues[key] = fields[key]; });
+        settingsMsg.textContent = 'Saved.';
+        settingsUpdateDirty();
+        // The listener takes a moment to come up, so one more look if it has not.
+        loadAccess().then(function () {
+          var d = acState.data;
+          if (d && !d.listening && !d.problem) setTimeout(loadAccess, 1500);
+        });
+        return;
+      }
+
+      // Every other setting that does not set reload takes effect on the
+      // server side alone, so none of them change anything already on screen
+      // and closing is the whole of a successful save.
       settingsModal.close();
     });
   }

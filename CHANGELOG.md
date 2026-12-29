@@ -6,6 +6,8 @@ What changed in StaXX, newest first.
 
 ## Unreleased
 
+- An AI assistant on your home network can now use StaXX, through MCP, the common way assistants use outside tools. In Settings, Integrations, turn it on and choose what it may do: look; start, stop and update; create and change stacks. It has a token of its own, every change it makes is a version in History, and it can never add a setting that reaches the server itself, such as the Docker socket or privileged mode. Off until you turn it on.
+- Other programs on your home network can now call StaXX to read a container's status, restart it or read its logs. One switch, one token and three ticks in Settings, Integrations cover every container. StaXX answers on a port of its own, so Unraid's login is not changed, and a container can be restarted this way once an hour at most. Off until you turn it on.
 - Unraid's own Docker page and Dashboard now show an app's icon even when the app was started outside StaXX, for example by typing `docker compose up` yourself. StaXX fills in the missing picture within about a minute, and nothing has to be restarted. An icon Unraid already shows is left alone.
 
 ## 00.08.01 — released 2026-12-19
