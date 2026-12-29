@@ -1,6 +1,6 @@
 # Webhooks
 
-<!-- index: 21 | calling a web address of your own when an app updates, stops, starts or is recreated, so another machine can react. -->
+<!-- index: 21 | calling a web address of your own when an app updates, stops, starts or is recreated, so another machine can react; and letting your own programs check, restart or read the logs of a container. -->
 
 [StaXX guide](README.md) › Webhooks
 
@@ -11,6 +11,9 @@ worker that has to run the same version as the server.
 Each app has a **Webhooks** box in the editor, under its update settings. The **Stack** section has
 one more for every app in the stack, and [the Integrations tab](settings-integrations.md#webhooks)
 has one for the server itself.
+
+Calls can come the other way too: a program of yours can ask StaXX about a container, or have it
+restarted. See [Calls to StaXX](#calls-to-staxx).
 
 ## The short version
 
@@ -100,6 +103,60 @@ call only when the two match.
 
 StaXX tries each call three times over about a minute. When all three fail, it tells you in an Unraid
 notification, and the line shows ⚠.
+
+## Calls to StaXX
+
+A script, a dashboard or a monitoring tool on your home network can call StaXX to read a container's
+status, restart it or read its logs.
+
+![The Settings window on the Integrations tab, scrolled to the bottom: the end of the Let other programs call StaXX box, the AI assistants (MCP) box switched on under it, and the Feedback board box last](../images/guide/settings-integrations-calling.png)
+
+1. Open **Settings**, then **Integrations**, and find **Let other programs call StaXX**.
+2. Turn on **Answer calls from my home network**, tick what callers may do, and press **Save**.
+3. Copy the **Address** and the **Token** into your program. It sends the token with every call, in a
+   header named `Authorization`, as the word `Bearer`, a space and the token.
+
+| Call | What it does | Tick |
+|---|---|---|
+| `GET /status` | Gives the state of every container. | **Read status** |
+| `GET /status/photos` | Gives the state of the container called `photos`. | **Read status** |
+| `POST /restart/photos` | Restarts it, once an hour at most. | **Restart containers** |
+| `GET /logs/photos?lines=200` | Gives its newest log lines, up to 1000. Add `&since=2026-01-31T14:05:00Z` for only those after a time. | **Read logs** |
+
+Try one from a terminal, with your own address and token:
+
+```sh
+curl -H "Authorization: Bearer YOUR-TOKEN" http://192.168.1.10:7830/status/photos
+curl -X POST -H "Authorization: Bearer YOUR-TOKEN" http://192.168.1.10:7830/restart/photos
+```
+
+### Answers
+
+Each answer is JSON with a `result` and a `message` in plain words.
+
+| `result` | Meaning |
+|---|---|
+| `ok` | The status or the logs are in the answer. |
+| `accepted` | The restart has begun. Ask for the status to see how it went. |
+| `refused` | The token is wrong or missing, or the caller is not on your home network. |
+| `not-allowed` | That tick is off. |
+| `not-found` | There is no container of that name. |
+| `not-running` | The container is stopped. Start it yourself. |
+| `busy` | The stack is being changed or updated, or a backup is running. Try again later. |
+| `shared-network` | Other containers use this one's network. Restart it yourself, with them. |
+| `too-soon` | Wait for the number of seconds in the `Retry-After` header. |
+| `bad-request` | Something in the call is written wrongly. The `message` says what. |
+| `unavailable` | Docker is not answering. |
+
+A status lists each container under `containers`, with its `state`, `health`, `uptime`, `restarts` and
+`version`, and whether an update is waiting. After a restart it also has `lastRestart`, whose `state` is
+`working`, `back` or `failed`. **Back** means the container is running again; have your program check that
+the app itself works.
+
+### Reaching StaXX from a container
+
+A container on a network of its own, such as `br0`, may need **Host access to custom networks** turned on
+in Unraid's Docker settings, with Docker stopped, before it can call the server.
 
 ## Terms used here
 

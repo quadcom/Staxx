@@ -18,7 +18,7 @@ Manager; Pi-hole is optional.
 
 ## Setting up the connection
 
-![The Integrations tab showing the Proxy and DNS box: the Nginx Proxy Manager box with an example address and email and a greyed-out QUIC switch, the Pi-hole box with an example address, Allow insecure connections switched on and the Test connection button; below it the Error explanations, App icons in emails and Feedback board lines](../images/guide/settings-integrations-proxy.png)
+![The Integrations tab showing the Proxy and DNS box: the Nginx Proxy Manager box with an example address and email and a greyed-out QUIC switch, the Pi-hole box with an example address, Allow insecure connections switched on and the Test connection button](../images/guide/proxy-and-dns-settings.png)
 
 Under **Settings**, on the **Integrations** tab, in the **Proxy and DNS** box, fill in the address of Nginx Proxy Manager's admin page
 (the one on port 81) and the email and password you sign in with there. Fill in Pi-hole's address too if

@@ -41,9 +41,12 @@ This guide is written in English only.
 - **[Row marks and icons](marks.md)** — a quick key to every mark and colour on the stacks page:
   what each one means and what to do about it.
 - **[Webhooks](webhooks.md)** — calling a web address of your own when an app updates, stops, starts
-  or is recreated, so another machine can react.
+  or is recreated, so another machine can react; and letting your own programs check, restart or
+  read the logs of a container.
 - **[Network map](network-map.md)** — finding a free address or port, and what to do when an app's
   address is already taken
+- **[AI assistants](ai-assistants.md)** — letting an AI assistant such as Claude look at, run,
+  create and change your stacks through MCP, and what it can never do.
 - **[File locations and the data store](where-things-live.md)** — what is in the data store, what is
   on the flash drive, how to move the store, and how to reach StaXX if you cannot get to its page.
 - **[Editing a stack](editing-a-stack.md)** — changing a setting and saving it, tidying a file into
@@ -97,8 +100,8 @@ This guide is written in English only.
 - **[Updates tab](settings-updates.md)** — the Updates tab: the check schedule, the default action,
   install timing, notifications and the update-check activity table.
 - **[Integrations tab](settings-integrations.md)** — Docker Hub sign-in, your own registries,
-  StaXXCrypt, connecting to Nginx Proxy Manager and Pi-hole, error explanations and the feedback
-  board.
+  StaXXCrypt, connecting to Nginx Proxy Manager and Pi-hole, error explanations, webhooks, calls
+  from other programs and AI assistants, and the feedback board.
 - **[Self-test tab](settings-self-test.md)** — the health check on the Settings panel, and what its
   backup line does and does not tell you
 - **[About tab](settings-about.md)** — the version of StaXX and Docker Compose you are running, the

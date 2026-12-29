@@ -1,15 +1,16 @@
 # Integrations tab
 
-<!-- index: 85 | Docker Hub sign-in, your own registries, StaXXCrypt, connecting to Nginx Proxy Manager and Pi-hole, error explanations and the feedback board. | parent: settings.md -->
+<!-- index: 85 | Docker Hub sign-in, your own registries, StaXXCrypt, connecting to Nginx Proxy Manager and Pi-hole, error explanations, webhooks, calls from other programs and AI assistants, and the feedback board. | parent: settings.md -->
 
 [StaXX guide](README.md) › [Settings](settings.md) › Integrations tab
 
 This tab, in **Settings**, holds sign-in details for Docker Hub, your own image registries, the
 StaXXCrypt hashing container, and the Proxy and DNS connection to Nginx Proxy Manager and Pi-hole. It
-also holds the Error explanations switch, your connection to the feedback board and the server's own webhooks.
+also holds the Error explanations switch, the server's own webhooks, the two boxes that let other programs
+and AI assistants use StaXX, and your connection to the feedback board.
 
 ![The Integrations tab in full: the Docker Hub access box with its Username and Access token fields, the Registries you run yourself box with its address field and Add button, and the StaXXCrypt hashing container box with its dropdown, its state line, the four password formats each marked passes, the What is inside it list and the Show the recipe link](../images/guide/settings-registries-tab.png)
-![The lower part of the Integrations tab: the Proxy and DNS box holding the Nginx Proxy Manager box with a greyed-out QUIC switch, the Pi-hole box, the Allow insecure connections switch and the Test connection button, then the Error explanations switch, and the Feedback board box reading Connected as Alex with a Disconnect button](../images/guide/settings-integrations-proxy.png)
+![The lower part of the Integrations tab: the Proxy and DNS box holding the Nginx Proxy Manager box with a greyed-out QUIC switch, the Pi-hole box, the Allow insecure connections switch and the Test connection button, then the Error explanations switch, the Webhooks box, the Let other programs call StaXX box, the AI assistants (MCP) box, and the Feedback board box reading Connected as Alex with a Disconnect button](../images/guide/settings-integrations-proxy.png)
 
 ## Docker Hub access
 
@@ -74,7 +75,7 @@ passwords you have saved, and see what each one says. Save your changes first.
 
 ## Error explanations
 
-![The Error explanations box on the Integrations tab: the Send Docker errors StaXX cannot explain switch turned on, with its two-sentence explanation under it, between the foot of the Proxy and DNS box above and the Feedback board box below](../images/guide/settings-integrations-error-explanations.png)
+![The Error explanations box on the Integrations tab: the Send Docker errors StaXX cannot explain switch turned on, with its two-sentence explanation under it](../images/guide/settings-integrations-error-explanations.png)
 
 | Setting | What it does |
 |---|---|
@@ -95,9 +96,42 @@ New explanations reach StaXX once a day, whichever way this is set.
 The lines, the secret and the test call work as they do for an app; see [Webhooks](webhooks.md).
 Press **Save** to keep your changes.
 
+## Let other programs call StaXX
+
+![The Let other programs call StaXX box: the switch turned on, Read status and Restart containers ticked and Read logs not, the Port reading 7830 with Listening beside it, the Address, the Token with Copy and Replace, and three recent calls](../images/guide/settings-integrations-calls.png)
+
+| Setting | What it does |
+|---|---|
+| Answer calls from my home network | With this on, a program holding the token can call StaXX. With it off, calls are not answered. |
+| Read status | Callers can see whether each container is running, its health and its version. |
+| Restart containers | Callers can restart a container, once an hour at most. |
+| Read logs | Callers can read a container's logs. Logs can contain passwords. |
+| Port | The port StaXX listens on, for this box and the next one. Choose another if something else uses it. |
+| Address | What to type into your program. |
+| Token | The password your program sends. **Replace** makes a new one, and the old one stops working. |
+| Recent calls | Who called, when, what they asked for and how it went. The list is emptied when the server restarts. |
+
+The token covers every container, so give it only to programs you trust. See
+[Calls to StaXX](webhooks.md#calls-to-staxx) for what to send.
+
+## AI assistants (MCP)
+
+![The AI assistants (MCP) box: the switch turned on, Look ticked with Start, stop and update and Create and change stacks also ticked, the Address ending in /mcp, the Token with Copy and Replace, and the Connect Claude Code line with its own Copy button](../images/guide/settings-integrations-assistants.png)
+
+| Setting | What it does |
+|---|---|
+| Let an AI assistant on my home network use StaXX | With this on, an assistant holding the token can use StaXX. With it off, it cannot reach StaXX at all. |
+| Look | The assistant can read your stacks, their state, logs and History. |
+| Start, stop and update | The assistant can start, stop, restart, recreate and update stacks. |
+| Create and change stacks | The assistant can create, edit, move, rename and remove stacks. |
+| Address, Token | What to give the assistant. The token is a different one from the box above. |
+| Connect Claude Code | The line to paste into a terminal to connect Claude Code. |
+
+See [AI assistants](ai-assistants.md).
+
 ## Feedback board
 
-![The Feedback board box on the Integrations tab before connecting: the line Not connected with a Connect button, and its explanation underneath, with the foot of the Error explanations box above](../images/guide/settings-integrations-feedback.png)
+![The Feedback board box on the Integrations tab before connecting: the line Not connected with a Connect button, and its explanation underneath](../images/guide/settings-integrations-feedback.png)
 
 | Setting | What it does |
 |---|---|

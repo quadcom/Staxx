@@ -128,6 +128,12 @@ the stack list and StaXX opens it, shows what it holds and where it will land, a
 
 ## The Unraid side
 
+**MCP** — Model Context Protocol, the common way AI assistants use outside tools. StaXX offers its own
+tools this way when you turn it on.
+
+**Token** — a long password one program sends to another to show it is allowed in. StaXX makes one for
+programs that call it and a separate one for AI assistants.
+
 **WebGUI** — Unraid's web interface, the thing you see in your browser.
 
 **Bridge network** — the ordinary way a container is connected: it sits behind your server, and you
