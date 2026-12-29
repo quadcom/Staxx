@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.09.00">
+<!ENTITY version              "00.09.00_dev20261229">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "1b2539c202c226e04f59b6b8bd0f7ed3">
-<!ENTITY packageSHA256        "5d761b0f2dbf01388e1972fa79952c7c3cc9691f39f3a3e585214d87b7591a54">
+<!ENTITY packageMD5           "010ab2fde3e289ba00dc904b27186b1f">
+<!ENTITY packageSHA256        "fef898bb4bee311627bded765fc34c0fb4426151d2ea0e36056ac6a948dd3164">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -37,7 +37,9 @@
 >
 
 <CHANGES>
-###00.08.02_dev20261223
+###00.09.00_dev20261229
+- An AI assistant on your home network can now use StaXX, through MCP, the common way assistants use outside tools. In Settings, Integrations, turn it on and choose what it may do: look; start, stop and update; create and change stacks. It has a token of its own, every change it makes to a compose file is a version in History, and it can never add a setting that reaches the server itself, such as the Docker socket or privileged mode. Off until you turn it on.
+- Other programs on your home network can now call StaXX to read a container's status, restart it or read its logs. One switch, one token and three ticks in Settings, Integrations cover every container. StaXX answers on a port of its own, so Unraid's login is not changed, and a container can be restarted this way once an hour at most. Off until you turn it on.
 - Unraid's own Docker page and Dashboard now show an app's icon even when the app was started outside StaXX, for example by typing `docker compose up` yourself. StaXX fills in the missing picture within about a minute, and nothing has to be restarted. An icon Unraid already shows is left alone.
 ###00.08.01
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
@@ -570,7 +572,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.08.02_dev20261223-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.09.00_dev20261229-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>
