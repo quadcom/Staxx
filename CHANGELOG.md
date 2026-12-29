@@ -4,7 +4,7 @@ What changed in StaXX, newest first.
 
 ---
 
-## Unreleased
+## 00.09.00 — released 2026-12-29
 
 - An AI assistant on your home network can now use StaXX, through MCP, the common way assistants use outside tools. In Settings, Integrations, turn it on and choose what it may do: look; start, stop and update; create and change stacks. It has a token of its own, every change it makes to a compose file is a version in History, and it can never add a setting that reaches the server itself, such as the Docker socket or privileged mode. Off until you turn it on.
 - Other programs on your home network can now call StaXX to read a container's status, restart it or read its logs. One switch, one token and three ticks in Settings, Integrations cover every container. StaXX answers on a port of its own, so Unraid's login is not changed, and a container can be restarted this way once an hour at most. Off until you turn it on.
