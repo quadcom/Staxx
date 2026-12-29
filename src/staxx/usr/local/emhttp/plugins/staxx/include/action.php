@@ -72,6 +72,7 @@ require_once '/usr/local/emhttp/plugins/staxx/include/Feedback.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/ComposeErrors.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/ErrorReports.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
+require_once '/usr/local/emhttp/plugins/staxx/include/Access.php';
 
 function staxx_reply(array $payload, int $status = 200): void {
   $stray = '';
@@ -3209,6 +3210,24 @@ switch ($action) {
       staxx_reply(['ok' => true]);
     }
     staxx_fail('Say whether to make or remove the secret.');
+
+  /* ---- incoming calls (PLAN_265) ----
+   *
+   * The token is shown whenever Settings is open: whoever is logged in to
+   * Unraid already controls every container. */
+  case 'access-state':
+  case 'access-token-make':
+    if (staxx_config_root() === '') staxx_fail('Choose a data store first; StaXX keeps the token there.');
+    if ($action === 'access-token-make') {
+      $token = staxx_access_token_make();
+      if ($token === '') staxx_fail('The token could not be saved. Check the data store is writable.');
+      staxx_access_sync();
+      staxx_reply(['ok' => true, 'token' => $token]);
+    }
+    $acSet = staxx_access_settings() ?? ['on' => false, 'port' => STAXX_ACCESS_PORT_DEFAULT];
+    staxx_reply(['ok' => true, 'on' => $acSet['on'], 'port' => $acSet['port']] + staxx_access_listening()
+                + ['address' => staxx_access_address($acSet['port']), 'token' => staxx_access_token(),
+                   'log' => staxx_access_log_get()]);
 
   case 'webhook-server-get':
     staxx_reply(['ok' => true, 'webhooks' => staxx_webhook_server_load()]);

@@ -112,6 +112,7 @@ Four rules run through the whole set:
 
 | Suite | What it covers | Needs |
 |---|---|---|
+| `access` | PLAN_265: include/Access.php and scripts/access-listener. A table for the pure decision (every refusal, tick, field and limit) and the home-network check, whole calls against a fake docker (status field names with nothing secret in them, logs, restart refusals and busy), the detached restart worker and its outcomes, a replaced token, the call log, and the listener on a real socket on a free port (silent and oversized connections, port in use, stands down when switched off). Refuses to run while Appdata Backup does; busy from a backup or the update queue is not covered | `STORE_ROOT` at `/tmp/staxx-access-store` (via run-with-store.sh); docker, `/proc`, update state and pid files under `/tmp/staxx-access-test`. May wait up to 22 s to keep the listener clear of the once-a-minute app watch |
 | `adopt` | Whether a compose file may be written into a folder that already exists, when the caller claims adoption of a fileless one | `STORE_ROOT` |
 | `archive_images` | PLAN_181 Part B — an archived stack's own (repo, digest) pairs, read from its record before its folder is touched, and the keep-set screen that runs before any Docker call | `STORE_ROOT` at `/tmp` |
 | `autostart` | The bridge to Unraid's boot-start list | `STAXX_AUTOSTART_FILE` at `/tmp` |

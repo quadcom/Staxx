@@ -1,0 +1,161 @@
+<?PHP
+/* StaXX — the port other programs call (PLAN_265).
+ * Copyright 2026, StaXX contributors.
+ *
+ * It runs as root, because it must reach Docker, so it stays tiny: one short
+ * request, one answer, close. No files are served and nothing in a request
+ * chooses what is included or run; include/Access.php decides everything.
+ *
+ * Runs while the switch is on and a token exists, and stands down by itself when
+ * either stops being true, the port or store changes, or an upgrade replaces
+ * it. staxx_access_sync() is what starts it.
+ *   php /usr/local/emhttp/plugins/staxx/scripts/access-listener
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License version 2,
+ * as published by the Free Software Foundation.
+ */
+
+if (php_sapi_name() !== 'cli') {
+  fwrite(STDERR, "This script only runs from the command line.\n");
+  exit(1);
+}
+
+require_once '/usr/local/emhttp/plugins/staxx/include/Access.php';
+
+const MAX_OPEN = 16, MAX_HEAD = 8192, MAX_BODY = 4096, SECONDS = 5;
+
+$dir = staxx_access_dir();
+$settings = staxx_access_settings();
+if ($settings === null || !$settings['on'] || !staxx_private_dir($dir)) exit(0);
+
+// One listener at a time. The lock drops by itself when a process dies; the
+// retries cover the one being replaced still on its way out.
+$lock = fopen($dir.'/listener.lock', 'c');
+for ($i = 0; !flock($lock, LOCK_EX | LOCK_NB); $i++) {
+  if ($i >= 30) exit(0);
+  usleep(100000);
+}
+
+$port = $settings['port'];
+$server = @stream_socket_server('tcp://[::]:'.$port, $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
+                                stream_context_create(['socket' => ['ipv6_v6only' => false]]));
+if (!$server) $server = @stream_socket_server('tcp://0.0.0.0:'.$port, $errno, $errstr);
+if (!$server) {
+  $why = staxx_hostport_owner($port);
+  file_put_contents($dir.'/problem', $why.' StaXX is not listening. Choose another port in Settings.'."\n");
+  exit(1);
+}
+stream_set_blocking($server, false);
+@unlink($dir.'/problem');
+file_put_contents($dir.'/port', (string)$port);
+file_put_contents($dir.'/listener.pid', (string)getmypid());
+
+$watched = [__FILE__, '/usr/local/emhttp/plugins/staxx/include/Access.php'];
+$stamp = function () use ($watched): array {
+  clearstatcache();
+  return array_map(fn($f) => (int)@filemtime($f), $watched);
+};
+$mine = $stamp();
+
+/** True when a request is complete (or hopeless, leaving 'request' null). */
+function parse_request(array &$c): bool {
+  $end = strpos($c['in'], "\r\n\r\n");
+  if ($end === false) return strlen($c['in']) > MAX_HEAD;
+  if ($end > MAX_HEAD) return true;
+  $lines = explode("\r\n", substr($c['in'], 0, $end));
+  if (!preg_match('#^([A-Z]+) (\S+) HTTP/1\.[01]$#', array_shift($lines), $m)) return true;
+  $headers = [];
+  foreach ($lines as $line) {
+    $at = strpos($line, ':');
+    if ($at === false) return true;
+    $headers[strtolower(trim(substr($line, 0, $at)))] = trim(substr($line, $at + 1));
+  }
+  // A GET, or a POST with nothing to say, carries no length.
+  $length = $headers['content-length'] ?? '0';
+  if (isset($headers['transfer-encoding']) || !ctype_digit($length) || (int)$length > MAX_BODY) return true;
+  $body = (string)substr($c['in'], $end + 4);
+  if (strlen($body) < (int)$length) {
+    if (empty($c['continued']) && stripos($headers['expect'] ?? '', '100-continue') !== false) {
+      @fwrite($c['sock'], "HTTP/1.1 100 Continue\r\n\r\n");
+      $c['continued'] = true;
+    }
+    return false;
+  }
+  $c['request'] = ['method' => $m[1], 'path' => $m[2], 'headers' => $headers,
+                   'body' => substr($body, 0, (int)$length), 'ip' => $c['ip']];
+  return true;
+}
+
+function http_text(array $res): string {
+  $reason = [200 => 'OK', 202 => 'Accepted', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 409 => 'Conflict',
+             429 => 'Too Many Requests', 503 => 'Service Unavailable'][$res['status']] ?? 'Error';
+  $out = 'HTTP/1.1 '.$res['status'].' '.$reason."\r\n";
+  foreach ($res['headers'] as $name => $value) $out .= $name.': '.$value."\r\n";
+  return $out.'Content-Length: '.strlen($res['body'])."\r\nConnection: close\r\n\r\n".$res['body'];
+}
+
+function drop(array &$open, int $n): void {
+  // shutdown first: a child process may still hold a copy of the handle.
+  @stream_socket_shutdown($open[$n]['sock'], STREAM_SHUT_RDWR);
+  @fclose($open[$n]['sock']);
+  unset($open[$n]);
+}
+
+$open = [];
+$runtime = [];
+$checked = time();
+while (true) {
+  $read  = count($open) < MAX_OPEN ? ['server' => $server] : [];
+  $write = [];
+  foreach ($open as $n => $c) {
+    if ($c['out'] === null) $read[$n] = $c['sock']; else $write[$n] = $c['sock'];
+  }
+  $except = null;
+  if (@stream_select($read, $write, $except, 1) === false) { usleep(100000); $read = $write = []; }
+
+  foreach ($read as $sock) {
+    if ($sock === $server) {
+      $conn = @stream_socket_accept($server, 0);
+      if (!$conn) continue;
+      stream_set_blocking($conn, false);
+      $peer = (string)stream_socket_get_name($conn, true);
+      $open[(int)$conn] = ['sock' => $conn, 'ip' => trim((string)substr($peer, 0, (int)strrpos($peer, ':')), '[]'),
+                           'in' => '', 'out' => null, 'request' => null, 'until' => time() + SECONDS];
+      continue;
+    }
+    $n = (int)$sock;
+    $chunk = @fread($sock, 8192);
+    if ($chunk === false || $chunk === '') { if (feof($sock)) drop($open, $n); continue; }
+    $open[$n]['in'] .= $chunk;
+    if (!parse_request($open[$n])) continue;
+    // Anything that is not a plain request gets the same refusal as a stranger.
+    $request = $open[$n]['request'] ?? ['method' => '', 'path' => '', 'headers' => [], 'body' => '', 'ip' => $open[$n]['ip']];
+    $open[$n]['out'] = http_text(staxx_access_handle($request, $runtime));
+    $open[$n]['until'] = time() + SECONDS;
+  }
+
+  foreach ($write as $sock) {
+    $n = (int)$sock;
+    if (!isset($open[$n])) continue;
+    $sent = @fwrite($sock, $open[$n]['out']);
+    if ($sent === false) { drop($open, $n); continue; }
+    $open[$n]['out'] = (string)substr($open[$n]['out'], $sent);
+    if ($open[$n]['out'] === '') drop($open, $n);
+  }
+
+  $now = time();
+  foreach ($open as $n => $c) if ($now > $c['until']) drop($open, $n);
+
+  if ($now - $checked < 2) continue;
+  $checked = $now;
+  $s = staxx_access_settings();
+  // A store that cannot be read for a moment changes nothing.
+  if ($s !== null && (!$s['on'] || $s['port'] !== $port || $s['store'] !== $settings['store']
+                      || staxx_access_token() === '')) break;
+  if ($stamp() !== $mine) break;
+  if ((int)@file_get_contents($dir.'/listener.pid') !== getmypid()) exit(0);
+}
+
+@unlink($dir.'/listener.pid');
+@unlink($dir.'/port');

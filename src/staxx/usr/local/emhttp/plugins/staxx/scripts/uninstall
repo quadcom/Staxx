@@ -30,4 +30,9 @@ if [[ -f "/boot/config/plugins/staxx/hub_login" ]]; then
   rm -f "/boot/config/plugins/staxx/hub_login"
 fi
 
+# The incoming-call listener holds a port open, so it is stopped first.
+if [[ -f "/tmp/staxx/access/listener.pid" ]]; then
+  kill "$(cat /tmp/staxx/access/listener.pid)" 2>/dev/null || true
+fi
+
 rm -rf "/tmp/staxx"   # job logs, stats snapshots, icon cache — all regenerate

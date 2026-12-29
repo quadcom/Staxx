@@ -24,6 +24,8 @@ require_once '/usr/local/emhttp/plugins/staxx/include/Stacks.php';
 require_once '/usr/local/emhttp/plugins/staxx/include/Notify.php';
 // The webhook dispatcher (PLAN_261); the watch works without it.
 if (is_file('/usr/local/emhttp/plugins/staxx/include/Webhooks.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Webhooks.php';
+// Incoming calls: the pass starts the listener again if it died (PLAN_265).
+if (is_file('/usr/local/emhttp/plugins/staxx/include/Access.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Access.php';
 // Proxy and DNS: the pass also notices stacks whose file changed outside StaXX (PLAN_262).
 if (is_file('/usr/local/emhttp/plugins/staxx/include/Expose.php')) require_once '/usr/local/emhttp/plugins/staxx/include/Expose.php';
 
@@ -380,6 +382,11 @@ function staxx_appwatch_pass(): void {
   // when a suite points the state file elsewhere, so a test never starts real work.
   if (function_exists('staxx_expose_watch') && (string)getenv('STAXX_APPWATCH_FILE') === '') {
     try { staxx_expose_watch(); } catch (Throwable $e) { error_log('StaXX: proxy and DNS watch failed: '.$e->getMessage()); }
+  }
+
+  // The incoming-call listener, if it should be running and is not. Guarded for a suite, as above.
+  if (function_exists('staxx_access_sync') && (string)getenv('STAXX_APPWATCH_FILE') === '') {
+    try { staxx_access_sync(); } catch (Throwable $e) { error_log('StaXX: incoming-call listener check failed: '.$e->getMessage()); }
   }
 
   $saved = is_file($file) ? json_decode((string)file_get_contents($file), true) : null;

@@ -396,4 +396,10 @@ elif [[ "${boot_watch_alive}" == "true" ]]; then
   echo "The live flash-copy listener has been stopped."
 fi
 
+# PLAN_265: the incoming-call listener. Whether switch, port and token say it
+# should run is worked out in one place, in PHP.
+if [[ -f "${PLUGIN_DIR}/include/Access.php" ]]; then
+  timeout -k 2 10 php -r "require '${PLUGIN_DIR}/include/Access.php'; staxx_access_sync();" </dev/null >/dev/null 2>&1 || true
+fi
+
 echo "StaXX settings applied."

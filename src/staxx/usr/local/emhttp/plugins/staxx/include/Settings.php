@@ -193,6 +193,13 @@ function staxx_settings_keys(): array {
     'UPDATE_QUIET_END'    => ['type' => 'time',   'default' => '07:00'],
     // StaXX sends its own HTML email instead of Unraid's plain one.
     'UPDATE_NOTIFY_HTML'  => ['type' => 'choice', 'default' => 'false', 'choices' => ['true', 'false']],
+    // PLAN_265 — other programs calling StaXX. apply_settings starts and stops
+    // the listener; none of these is read at page load.
+    'ACCESS_CALLS'        => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
+    'ACCESS_PORT'         => ['type' => 'number', 'default' => '7830', 'min' => 1024, 'max' => 65535],
+    'ACCESS_STATUS'       => ['type' => 'choice', 'default' => 'on',  'choices' => ['on', 'off']],
+    'ACCESS_RESTART'      => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
+    'ACCESS_LOGS'         => ['type' => 'choice', 'default' => 'off', 'choices' => ['on', 'off']],
     'UPDATE_RETAIN'       => ['type' => 'number', 'default' => '2', 'min' => 0, 'max' => 5],
     // PLAN_181 Part C — whether an earlier release UPDATE_RETAIN remembers
     // also stays on disk (today's behaviour, and the default) or only its
