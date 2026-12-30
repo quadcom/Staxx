@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name                 "staxx">
 <!ENTITY author               "Quadcom">
-<!ENTITY version              "00.09.00">
+<!ENTITY version              "00.09.00_dev20261230">
 <!ENTITY launch               "Settings/&name;.settings">
 
 <!ENTITY github               "quadcom/Staxx">
@@ -12,8 +12,8 @@
 <!ENTITY pkgBUILD             "1">
 <!ENTITY packageName          "&name;-&version;-&pkgARCH;-&pkgBUILD;">
 <!ENTITY packageFile          "&packageName;.txz">
-<!ENTITY packageMD5           "010ab2fde3e289ba00dc904b27186b1f">
-<!ENTITY packageSHA256        "fef898bb4bee311627bded765fc34c0fb4426151d2ea0e36056ac6a948dd3164">
+<!ENTITY packageMD5           "151f84829d0c1ae567bc446ec72c0c08">
+<!ENTITY packageSHA256        "6ca6f0da79ed2170fe636ea7aeb02603d106de05aed909563169a1731defc60e">
 
 <!ENTITY pluginURL            "https://raw.githubusercontent.com/&github;/&branch;/&name;.plg">
 <!ENTITY packageURL           "https://github.com/&github;/releases/download/v&version;/&packageFile;">
@@ -37,9 +37,9 @@
 >
 
 <CHANGES>
-###00.09.00
+###00.09.00_dev20261230
 - An AI assistant on your home network can now use StaXX, through MCP, the common way assistants use outside tools. In Settings, Integrations, turn it on and choose what it may do: look; start, stop and update; create and change stacks. It has a token of its own, every change it makes to a compose file is a version in History, and it can never add a setting that reaches the server itself, such as the Docker socket or privileged mode. Off until you turn it on.
-- Other programs on your home network can now call StaXX to read a container's status, restart it or read its logs. One switch, one token and three ticks in Settings, Integrations cover every container. StaXX answers on a port of its own, so Unraid's login is not changed, and a container can be restarted this way once an hour at most. Off until you turn it on.
+- Webhook support now works both ways: StaXX could already call an address of yours, and it now answers calls too. A call can read the status of every container or of one, restart a container (once an hour at most), or read a container's logs. Turn it on in Settings, Integrations, where one token and three ticks cover every container. StaXX answers on a port of its own, so Unraid's login is not changed. Off until you turn it on.
 - Unraid's own Docker page and Dashboard now show an app's icon even when the app was started outside StaXX, for example by typing `docker compose up` yourself. StaXX fills in the missing picture within about a minute, and nothing has to be restarted. An icon Unraid already shows is left alone.
 ###00.08.01
 - Stop now only stops a stack. Before, Stop on a whole stack removed its containers, so a stack set to start at boot did not come back after the next restart, with no message. Single apps, folders, the Dashboard tile and the Manage tab all stop the same way now.
@@ -572,7 +572,7 @@ echo ""
 # failure is silent by nature: a stale name here keeps the PREVIOUS release's
 # package and deletes the one just installed.
 find /boot/config/plugins/staxx -name 'staxx-*.txz' \
-  ! -name "staxx-00.09.00_dev20261229-noarch-1.txz" -delete 2>/dev/null || true
+  ! -name "staxx-00.09.00_dev20261230-noarch-1.txz" -delete 2>/dev/null || true
 find /boot/config/plugins/staxx -name 'stack.manager-*.txz' -delete 2>/dev/null || true
 ]]>
 </INLINE>
