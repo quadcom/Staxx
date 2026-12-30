@@ -272,10 +272,21 @@ jobs:
       # commit subjects: the fallback would quietly publish developer shorthand
       # the moment somebody forgot a bullet, which is exactly when nobody is
       # looking.
+      #
+      # While a release is being prepared, dev's top section is already renamed
+      # to the number it is heading for. Those are still this build's notes, so
+      # they are used, but only until that version is really out: after that
+      # they are the release's, and dev needs a section of its own.
       - name: Read this build's notes from the changelog
         run: |
           if [ "${CHANNEL}" = "dev" ]; then
-            awk '/^## Unreleased/{n=1; next} /^## /{if(n) exit} n{print}' CHANGELOG.md > section.md
+            HEADING="Unreleased"
+            BASE="${VERSION%%_dev*}"
+            if ! grep -q '^## Unreleased' CHANGELOG.md \
+               && ! git ls-remote --exit-code --tags origin "refs/tags/v${BASE}" >/dev/null; then
+              HEADING="${BASE}"
+            fi
+            awk -v h="${HEADING}" '/^## /{if(n) exit; if($2==h){n=1; next}} n{print}' CHANGELOG.md > section.md
           else
             awk '/^## /{n++} n==2{exit} n==1{print}' CHANGELOG.md > section.md
           fi
@@ -315,7 +326,10 @@ jobs:
 
           with open("staxx.plg", encoding="utf-8") as f:
               plg = f.read()
-          plg = re.sub(r"###[^\n]*_dev[^\n]*\n(?:(?!###|</CHANGES>)[^\n]*\n?)*", "", plg)
+          # The number being headed for goes too, or a release in preparation
+          # would list the same notes twice.
+          base = re.escape(version.split("_dev")[0])
+          plg = re.sub(r"###(?:[^\n]*_dev[^\n]*|" + base + r")\n(?:(?!###|</CHANGES>)[^\n]*\n?)*", "", plg)
           plg = plg.replace("<CHANGES>\n", f"<CHANGES>\n###{version}\n{body}\n", 1)
           with open("staxx.plg", "w", encoding="utf-8", newline="\n") as f:
               f.write(plg)
